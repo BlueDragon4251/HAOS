@@ -42,9 +42,13 @@ def protected_directory(path):
             raise PermissionError("owner authority directory must be root-owned and protected")
 
 
-def validate_name(user, observer):
+def validate_name_shape(user):
     if not isinstance(user, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", user):
         raise ValueError("owner username must be a simple lowercase account name")
+
+
+def validate_name(user, observer):
+    validate_name_shape(user)
     if user.startswith('haos-a-') or user in {"root", "hermes", "haos-agent", "haos-control", "haos-gateway", "haos-provider", "haos-viewer", observer}:
         raise PermissionError("owner must be separate from observer and service accounts")
     try:
@@ -54,12 +58,16 @@ def validate_name(user, observer):
     raise PermissionError("enrollment requires a new account; existing accounts are never repurposed")
 
 
-def password_quality(user, password):
+def validate_password_shape(user, password):
     if (not isinstance(password, str) or not 20 <= len(password) <= 256
             or len(password.encode("utf-8")) > 512
             or any(ord(c) < 32 or ord(c) == 127 for c in password)
             or user.casefold() in password.casefold()):
         raise ValueError("use a strong 20–256 character password without the account name or control characters")
+
+
+def password_quality(user, password):
+    validate_password_shape(user, password)
     score = run("/usr/bin/pwscore", user, secret=password + "\n").strip()
     if not score.isdecimal() or not 0 <= int(score) <= 100:
         raise PermissionError("password quality could not be verified")

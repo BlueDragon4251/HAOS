@@ -13,6 +13,7 @@ on:
       - 'linux/haos/tests/test_hermes_capabilities.py'
       - 'linux/haos/tests/test_setup_errors.py'
       - 'linux/haos/tests/test_initial_setup*.py'
+      - 'linux/haos/tests/smoke_initial_setup_retry.py'
       - 'linux/haos/setup-display.sh'
       - 'linux/haos/haos-setup-desktop.service'
       - 'linux/haos/haos/setup_gate.py'
@@ -112,6 +113,8 @@ jobs:
           wizard.root.destroy()
           print("All seven native HAOS setup pages and live operation state rendered under Xvfb")
           PY
+      - name: Verify graphical setup retries after invalid input
+        run: PYTHONPATH=linux/haos xvfb-run -a /usr/bin/python3 linux/haos/tests/smoke_initial_setup_retry.py
       - name: Verify 640x480 graphical setup with a scrolling small-screen layout
         run: |
           xvfb-run -a -s '-screen 0 640x480x24' /usr/bin/python3 - <<'PY'

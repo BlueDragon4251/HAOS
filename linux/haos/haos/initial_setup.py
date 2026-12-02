@@ -10,7 +10,7 @@ from pathlib import Path
 import pwd
 import subprocess
 
-from .enrollment import enroll, validate_name
+from .enrollment import enroll, validate_name, validate_name_shape, validate_password_shape
 from .owner_recovery import RecoveryCodes, enrolled_owner, owners
 from .region import CONSOLE_MAP, LOCALES
 from .provider_policy import ProviderPolicy, ENDPOINTS
@@ -135,6 +135,9 @@ def create_initial_owner(username: str, password: str, repeated: str) -> tuple[s
         raise ValueError("Administrator passwords do not match")
     if owners():
         raise PermissionError("existing owners must never be overwritten during migration")
+    # Reject simple input mistakes before stopping services or marking recovery pending.
+    validate_name_shape(username)
+    validate_password_shape(username, password)
     # Stop all autonomous execution before granting another principal.
     subprocess.run(["/usr/bin/systemctl", "stop", *RUNNING],
                    check=True, timeout=45, capture_output=True)

@@ -30,6 +30,31 @@ def test_initial_owner_requires_repeated_password_before_stopping_services(monke
         initial_setup.create_initial_owner("separate", "first", "second")
 
 
+@pytest.mark.parametrize(("username", "password", "code"), [
+    ("separate", "too short", "HAOS-PASSWORD-QUALITY"),
+    ("separate", "X" * 257, "HAOS-PASSWORD-QUALITY"),
+    ("separate", "separate" + "X" * 20, "HAOS-PASSWORD-QUALITY"),
+    ("separate", "X" * 20 + "\n", "HAOS-PASSWORD-QUALITY"),
+    ("separate", "😀" * 129, "HAOS-PASSWORD-QUALITY"),
+    ("", "X" * 25, "HAOS-OWNER-NAME"),
+])
+def test_bad_input_does_not_interrupt_initial_setup(monkeypatch, username, password, code):
+    from haos.setup_errors import describe_error
+
+    monkeypatch.setattr(initial_setup.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(initial_setup, "owners", lambda: [])
+
+    def unexpected_mutation(*args, **kwargs):
+        pytest.fail("invalid input must not stop services or change setup state")
+
+    monkeypatch.setattr(initial_setup.subprocess, "run", unexpected_mutation)
+    monkeypatch.setattr(initial_setup, "mark_pending", unexpected_mutation)
+    monkeypatch.setattr(initial_setup, "enroll", unexpected_mutation)
+    with pytest.raises(ValueError) as error:
+        initial_setup.create_initial_owner(username, password, password)
+    assert describe_error(error.value, area="security").code == code
+
+
 def test_reject_unknown_region_and_provider_without_mutating_os(monkeypatch):
     monkeypatch.setattr(initial_setup.os, "geteuid", lambda: 0)
     with pytest.raises(ValueError):
