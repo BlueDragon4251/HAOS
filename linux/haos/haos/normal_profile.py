@@ -16,13 +16,29 @@ from .region import LOCALES, CONSOLE_MAP
 
 OBSERVER = "hermes"
 HOME = Path("/home/hermes")
+BOOTC_HOME = Path("/var/home/hermes")
+
+
+def _same_bootc_home():
+    # Fedora bootc can record /var/home in passwd while /home is its alias.
+    # Accept only the fixed alias of this very directory. Do not follow a
+    # symlink at the final component or permit a second independent home.
+    try:
+        regular, bootc = HOME.lstat(), BOOTC_HOME.lstat()
+    except OSError:
+        return False
+    return (stat.S_ISDIR(regular.st_mode) and stat.S_ISDIR(bootc.st_mode)
+            and (regular.st_dev, regular.st_ino) == (bootc.st_dev, bootc.st_ino))
 
 
 def _observer():
     if os.geteuid() != 0:
         raise PermissionError("normal session setup is a privileged firstboot operation")
     entry = pwd.getpwnam(OBSERVER)
-    if entry.pw_uid < 1000 or entry.pw_gid == 0 or Path(entry.pw_dir) != HOME:
+    if entry.pw_uid < 1000 or entry.pw_gid == 0:
+        raise PermissionError("unexpected HAOS observer account")
+    home = Path(entry.pw_dir)
+    if home != HOME and not (home == BOOTC_HOME and _same_bootc_home()):
         raise PermissionError("unexpected HAOS observer account")
     return entry
 
