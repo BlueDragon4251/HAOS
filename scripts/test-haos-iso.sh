@@ -117,9 +117,35 @@ for stage in 1 2; do
 import json, re, sys
 from pathlib import Path
 log, stage, output = Path(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3])
-assert 'HAOS_ACCEPTANCE_FAILED' not in log.read_text(errors='replace'), 'guest assertions failed'
-reports = re.findall(r'HAOS_ACCEPTANCE_JSON=(\{[^\r\n]+\})', log.read_text(errors='replace'))
-assert reports, 'no completed acceptance receipt from the real guest'
+serial = log.read_text(errors='replace')
+# Only print fixed identifiers; never send raw guest serial, exception
+# messages, or captured console output to public GitHub logs.
+phases = frozenset({
+    'device-identity', 'firstboot-gate', 'owner-authentication', 'runtime-readiness',
+    'observer-boundaries', 'theme-watchdog-rollback', 'encrypted-backup-restore',
+    'scheduled-backup-restore', 'live-ledger-backup-restore', 'foreign-owner-volume-setup',
+    'volume-read-write', 'volume-read-only', 'ui-restart-and-journal',
+    'reboot-persistence', 'complete',
+})
+before_failure, failed, _ = serial.partition('HAOS_ACCEPTANCE_FAILED')
+phase = 'unreported'
+for line in before_failure.splitlines():
+    marker = re.search(r'(?:^|: )HAOS_ACCEPTANCE_PROGRESS=(\{.{1,256}\})$', line)
+    if not marker:
+        continue
+    try:
+        event = json.loads(marker[1])
+    except ValueError:
+        continue
+    if isinstance(event, dict) and set(event) == {'phase', 'elapsed_seconds'}:
+        label = event['phase']
+        if isinstance(label, str) and label in phases:
+            phase = label
+if failed:
+    raise SystemExit(f'guest assertions failed on boot {stage}; last phase: {phase}')
+reports = re.findall(r'HAOS_ACCEPTANCE_JSON=(\{[^\r\n]+\})', serial)
+if not reports:
+    raise SystemExit(f'no guest acceptance receipt on boot {stage}; last phase: {phase}')
 report = json.loads(reports[-1])
 assert report['stage'] == stage
 (output / f'acceptance-{stage}.json').write_text(json.dumps(report, indent=2) + '\n')

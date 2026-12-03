@@ -288,3 +288,41 @@ def test_owner_console_rejects_echoed_secrets(monkeypatch, prompt, answer):
             guest.ConsoleExchange(prompt.encode(), answer, secret=True),
         ])
     assert answer not in str(error.value)
+
+
+def run_host_acceptance_receipt(tmp_path, serial):
+    script = (Path(__file__).resolve().parents[2] / "scripts/test-haos-iso.sh").read_text()
+    receipt_check = script.rsplit("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    boot_log = tmp_path / "boot-1.log"
+    boot_log.write_text(serial)
+    return subprocess.run([sys.executable, "-c", receipt_check, str(boot_log), "1", str(tmp_path)],
+                          capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_host_reports_allowlisted_phase_without_printing_guest_log(tmp_path, valid):
+    serial = (
+        '[   2.42] python3[2224]: HAOS_ACCEPTANCE_PROGRESS={"phase":"firstboot-gate","elapsed_seconds":2}\r\n'
+        '[   2.45] python3[2224]: HAOS_ACCEPTANCE_PROGRESS={"phase":"owner-authentication","elapsed_seconds":3}\r\n'
+    ) if valid else ""
+    serial += (
+        'raw-secret-output\n'
+        'HAOS_ACCEPTANCE_PROGRESS={"phase":"private-credential","elapsed_seconds":4}\n'
+        'HAOS_ACCEPTANCE_PROGRESS={invalid}\n'
+        'HAOS_ACCEPTANCE_FAILED\n'
+        'HAOS_ACCEPTANCE_PROGRESS={"phase":"complete","elapsed_seconds":5}\n'
+    )
+    result = run_host_acceptance_receipt(tmp_path, serial)
+    assert result.returncode == 1
+    phase = "owner-authentication" if valid else "unreported"
+    assert result.stdout == ""
+    assert result.stderr == f"guest assertions failed on boot 1; last phase: {phase}\n"
+    assert not (tmp_path / "acceptance-1.json").exists()
+
+
+def test_host_writes_only_a_completed_guest_receipt(tmp_path):
+    import json
+    result = run_host_acceptance_receipt(tmp_path, 'HAOS_ACCEPTANCE_JSON={"stage":1}\r\n')
+    assert result.returncode == 0
+    assert result.stdout == result.stderr == ""
+    assert json.loads((tmp_path / "acceptance-1.json").read_text()) == {"stage": 1}
