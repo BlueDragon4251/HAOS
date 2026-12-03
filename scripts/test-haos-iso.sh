@@ -122,7 +122,8 @@ serial = log.read_text(errors='replace')
 # messages, or captured console output to public GitHub logs.
 phases = frozenset({
     'device-identity', 'firstboot-gate', 'owner-authentication', 'owner-console-enrollment', 'owner-pam',
-    'setup-finalization', 'setup-desktop-gate', 'runtime-readiness',
+    'setup-finalization', 'setup-gate-after-console', 'setup-profile-name',
+    'setup-gate-after-name', 'setup-receipt', 'setup-desktop-gate', 'runtime-readiness',
     'observer-boundaries', 'theme-watchdog-rollback', 'encrypted-backup-restore',
     'scheduled-backup-restore', 'live-ledger-backup-restore', 'foreign-owner-volume-setup',
     'volume-read-write', 'volume-read-only', 'ui-restart-and-journal',
@@ -143,7 +144,16 @@ for line in before_failure.splitlines():
         if isinstance(label, str) and label in phases:
             phase = label
 if failed:
-    raise SystemExit(f'guest assertions failed on boot {stage}; last phase: {phase}')
+    setup_codes = {
+        'HAOS-SETUP-FAILED', 'HAOS-PROFILE-WRITE', 'HAOS-PROFILE-NAME', 'HAOS-PROFILE-ROOT',
+        'HAOS-PROFILE-ACCOUNT', 'HAOS-PROFILE-HOME', 'HAOS-PROFILE-PERMISSIONS',
+        'HAOS-PROFILE-BOUNDARY', 'HAOS-PROFILE-SYMLINK', 'HAOS-PROFILE-FILE-OWNER',
+        'HAOS-PROFILE-INVALID-NAME', 'HAOS-OWNER-READY-FAILED', 'HAOS-OWNER-READY-TIMEOUT',
+    }
+    known = re.findall(r'(?:^|: )HAOS_SETUP_ERROR_CODE=([A-Z-]{1,48})$', before_failure, re.M)
+    code = next((value for value in reversed(known) if value in setup_codes), None)
+    suffix = f'; setup code: {code}' if code else ''
+    raise SystemExit(f'guest assertions failed on boot {stage}; last phase: {phase}{suffix}')
 reports = re.findall(r'HAOS_ACCEPTANCE_JSON=(\{[^\r\n]+\})', serial)
 if not reports:
     raise SystemExit(f'no guest acceptance receipt on boot {stage}; last phase: {phase}')
