@@ -1,4 +1,4 @@
-name: HAOS acceptance of an existing private ISO
+name: HAOS acceptance of an existing ISO
 
 on:
   push:
@@ -107,32 +107,46 @@ jobs:
           run-id: ${{ steps.image.outputs.run_id }}
           github-token: ${{ github.token }}
           path: image-evidence
-      - name: Verify the image and use its matching guest protocol
+      - name: Verify the existing image and select a compatible guest probe
         env:
           IMAGE_SHA: ${{ steps.image.outputs.sha }}
           IMAGE_RUN_ID: ${{ steps.image.outputs.run_id }}
         run: |
           (cd image-evidence && sha256sum -c SHA256SUMS && cat SHA256SUMS)
           git merge-base --is-ancestor "$IMAGE_SHA" HEAD
-          git show "$IMAGE_SHA:tests/e2e/haos_guest.py" > image-guest-probe.py
           mkdir -p vm-evidence
           python3 - <<'PY'
-          import json, os
+          import hashlib, json, os, subprocess
           from pathlib import Path
           manifest = json.loads(Path('image-evidence/build-manifest.json').read_text())
           assert manifest['source_commit'] == os.environ['IMAGE_SHA']
           assert manifest['source_repository'] == os.environ['GITHUB_REPOSITORY']
           assert manifest['architecture'] == 'x86_64'
-          evidence = {'image_source_commit': manifest['source_commit'], 'guest_probe_commit': manifest['source_commit'],
+          # A guest probe is injected after installation, not shipped in the ISO.
+          # Try the updated protocol only if every change is test wiring; fall back
+          # to the matching probe if any possibly shipped or unknown inputs moved.
+          changed = subprocess.check_output(
+              ['git', 'diff', '--name-only', '--no-renames', '-z', manifest['source_commit'], 'HEAD', '--'])
+          harness_only = {b'scripts/test-haos-iso.sh', b'scripts/haos-qemu-runtime.py',
+                          b'.github/workflows/haos-acceptance.yml'}
+          probe_commit = os.environ['GITHUB_SHA'] if all(
+              path in harness_only or path.startswith(b'tests/e2e/')
+              for path in changed.split(b'\0') if path) else manifest['source_commit']
+          probe = subprocess.check_output(['git', 'show', f'{probe_commit}:tests/e2e/haos_guest.py'])
+          Path('image-guest-probe.py').write_bytes(probe)
+          evidence = {'image_source_commit': manifest['source_commit'], 'guest_probe_commit': probe_commit,
+                      'guest_probe_sha256': hashlib.sha256(probe).hexdigest(),
                       'harness_commit': os.environ['GITHUB_SHA'], 'diagnostics_commit': os.environ['GITHUB_SHA'],
                       'image_run_id': os.environ['IMAGE_RUN_ID'],
                       'checksums': Path('image-evidence/SHA256SUMS').read_text(), 'production_acceptance': False}
           Path('vm-evidence/test-source.json').write_text(json.dumps(evidence, indent=2) + '\n')
+          print(json.dumps({key: evidence[key] for key in ('image_source_commit', 'guest_probe_commit',
+                                                           'guest_probe_sha256', 'image_run_id')}))
           PY
       - name: Install, verify multi-disk boundaries and reboot
         run: bash scripts/test-haos-iso.sh image-evidence/haos-x86_64-development.iso vm-evidence image-guest-probe.py
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ always() && github.event.repository.private }}
         with:
           name: haos-reused-iso-acceptance-${{ github.sha }}
           path: vm-evidence/

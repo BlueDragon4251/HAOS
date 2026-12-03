@@ -114,3 +114,55 @@ def test_new_and_reused_iso_installations_share_a_non_cancelling_slot():
     assert slots[0] == slots[1]
     assert slots[0]["cancel-in-progress"] is False
     assert "github.ref" in slots[0]["group"] and "github.sha" not in slots[0]["group"]
+
+
+@pytest.mark.parametrize("changed", [".github/workflows/haos-acceptance.yml", "linux/image/iso.toml"])
+def test_verify_step_uses_new_probe_only_for_test_changes(tmp_path, changed):
+    import hashlib
+    import os
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.email", "fixture@example.test")
+    git("config", "user.name", "HAOS fixture")
+    probe = tmp_path / "tests/e2e/haos_guest.py"
+    probe.parent.mkdir(parents=True)
+    file = tmp_path / changed
+    file.parent.mkdir(parents=True)
+    probe.write_text("original probe\n")
+    file.write_text("original\n")
+    git("add", ".")
+    git("commit", "-qm", "image commit")
+    image_commit = git("rev-parse", "HEAD")
+    probe.write_text("updated probe\n")
+    file.write_text("changed\n")
+    git("add", ".")
+    git("commit", "-qm", "replay commit")
+    replay_commit = git("rev-parse", "HEAD")
+
+    image = tmp_path / "image-evidence"
+    image.mkdir()
+    iso = b"fixture iso"
+    (image / "fixture.iso").write_bytes(iso)
+    (image / "SHA256SUMS").write_text(hashlib.sha256(iso).hexdigest() + "  fixture.iso\n")
+    (image / "build-manifest.json").write_text(json.dumps({
+        "source_commit": image_commit, "source_repository": "BlueDragon4251/HAOS", "architecture": "x86_64",
+    }))
+    workflow = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / ".github/workflows/haos-acceptance.yml").read_text())
+    steps = workflow["jobs"]["install"]["steps"]
+    verify = next(step for step in steps if "select a compatible guest probe" in step.get("name", ""))
+    subprocess.run(["bash", "-e", "-o", "pipefail", "-c", verify["run"]], cwd=tmp_path, check=True, env={
+        **os.environ, "IMAGE_SHA": image_commit, "IMAGE_RUN_ID": "10",
+        "GITHUB_SHA": replay_commit, "GITHUB_REPOSITORY": "BlueDragon4251/HAOS",
+    })
+    evidence = json.loads((tmp_path / "vm-evidence/test-source.json").read_text())
+    expected_commit = replay_commit if changed.startswith(".github/") else image_commit
+    expected = b"updated probe\n" if expected_commit == replay_commit else b"original probe\n"
+    assert (tmp_path / "image-guest-probe.py").read_bytes() == expected
+    assert evidence["guest_probe_sha256"] == hashlib.sha256(expected).hexdigest()
+    assert evidence["image_source_commit"] == image_commit
+    assert evidence["guest_probe_commit"] == expected_commit
+    assert evidence["production_acceptance"] is False
