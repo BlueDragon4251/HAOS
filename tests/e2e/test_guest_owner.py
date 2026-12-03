@@ -326,3 +326,59 @@ def test_host_writes_only_a_completed_guest_receipt(tmp_path):
     assert result.returncode == 0
     assert result.stdout == result.stderr == ""
     assert json.loads((tmp_path / "acceptance-1.json").read_text()) == {"stage": 1}
+
+
+def test_console_enrollment_does_not_open_desktop_until_real_setup_backend_completes(monkeypatch):
+    from haos import initial_setup
+
+    calls = []
+    state = {"profile": False, "finished": False}
+
+    def gate(expected):
+        calls.append(("gate", expected))
+        assert expected == ("desktop" if state["finished"] else "setup")
+
+    def profile(name):
+        calls.append(("name", name))
+        assert not state["finished"]
+        state["profile"] = True
+        return {"display_name_configured": True}
+
+    def finalize():
+        calls.append(("finalize",))
+        assert state["profile"] and not state["finished"]
+        state["finished"] = True
+        return {"completed": True, "reboot_required": True}
+
+    def enroll(*, first_boot):
+        calls.append(("console", first_boot))
+        return {"installed_owner_console_enrollment": True}
+
+    monkeypatch.setattr(guest, "require_disposable_guest", lambda: None)
+    monkeypatch.setattr(guest, "assert_installed_setup_gate", gate)
+    monkeypatch.setattr(guest, "run", lambda *args: calls.append(args))
+    monkeypatch.setattr(guest, "owner_authentication_proof", enroll)
+    monkeypatch.setattr(initial_setup, "configure_normal_user", profile)
+    monkeypatch.setattr(initial_setup, "finalize", finalize)
+
+    result = guest.verify_installed_owner_setup(first_boot=True)
+    assert result["installed_firstboot_gate_denied_after_console_enrollment"] is True
+    assert calls == [
+        ("systemctl", "stop", "haos-setup-desktop.service"),
+        ("haos-owner", "stop"), ("console", True), ("gate", "setup"),
+        ("name", "HAOS Acceptance"), ("gate", "setup"), ("finalize",), ("gate", "desktop"),
+        ("haos-owner", "start"), ("systemctl", "restart", "greetd.service"),
+    ]
+    calls.clear()
+    result = guest.verify_installed_owner_setup(first_boot=False)
+    assert result["installed_firstboot_gate_desktop_after_enrollment"] is True
+    assert calls == [("console", False), ("gate", "desktop")]
+
+
+def test_guest_progress_and_public_phase_allowlist_match():
+    script = (Path(__file__).resolve().parents[2] / "scripts/test-haos-iso.sh").read_text()
+    receipt_check = script.rsplit("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    tree = ast.parse(receipt_check)
+    assignment = next(node for node in tree.body if isinstance(node, ast.Assign)
+                      and any(isinstance(target, ast.Name) and target.id == "phases" for target in node.targets))
+    assert ast.literal_eval(assignment.value.args[0]) == guest.PHASES

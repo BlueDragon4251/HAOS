@@ -121,7 +121,8 @@ serial = log.read_text(errors='replace')
 # Only print fixed identifiers; never send raw guest serial, exception
 # messages, or captured console output to public GitHub logs.
 phases = frozenset({
-    'device-identity', 'firstboot-gate', 'owner-authentication', 'runtime-readiness',
+    'device-identity', 'firstboot-gate', 'owner-authentication', 'owner-console-enrollment', 'owner-pam',
+    'setup-finalization', 'setup-desktop-gate', 'runtime-readiness',
     'observer-boundaries', 'theme-watchdog-rollback', 'encrypted-backup-restore',
     'scheduled-backup-restore', 'live-ledger-backup-restore', 'foreign-owner-volume-setup',
     'volume-read-write', 'volume-read-only', 'ui-restart-and-journal',
