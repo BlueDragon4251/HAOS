@@ -27,7 +27,8 @@ A = "42514251-0000-4000-8000-000000000001"
 B = "42514251-0000-4000-8000-000000000002"
 C = "42514251-0000-4000-8000-000000000003"
 PROBE_STARTED = time.monotonic()
-PHASES = frozenset({"device-identity", "firstboot-gate", "owner-authentication", "runtime-readiness",
+PHASES = frozenset({"device-identity", "firstboot-gate", "owner-authentication", "owner-console-enrollment", "owner-pam",
+    "setup-finalization", "setup-desktop-gate", "runtime-readiness",
     "observer-boundaries", "theme-watchdog-rollback", "encrypted-backup-restore", "scheduled-backup-restore",
     "live-ledger-backup-restore", "foreign-owner-volume-setup", "volume-read-write",
     "volume-read-only", "ui-restart-and-journal", "reboot-persistence", "complete"})
@@ -129,7 +130,9 @@ def owner_authentication_proof(*, first_boot):
         assert not secret_path.exists() and not secret_path.is_symlink()
         username = "haos-owner-ci-" + secrets.token_hex(4)
         password = secrets.token_urlsafe(32) + "!Aa42"
+        progress("owner-console-enrollment")
         recovery_code = enroll_owner_at_console(username, password)
+        progress("owner-pam")
         entry = pwd.getpwnam(username)
         fd = os.open(secret_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as stream:
@@ -362,6 +365,44 @@ def verify_agent_local_network_guard(agent, port):
     assert result.returncode == 0, "agent reached a privileged localhost listener"
 
 
+def complete_installed_setup():
+    require_disposable_guest()
+    # Exercise the installed wizard backend, not a forged receipt. Headless
+    # acceptance intentionally does not claim that the physical GUI was used.
+    from haos import initial_setup
+    assert_installed_setup_gate("setup")
+    profile = initial_setup.configure_normal_user("HAOS Acceptance")
+    assert profile["display_name_configured"] is True
+    assert_installed_setup_gate("setup")
+    receipt = initial_setup.finalize()
+    assert receipt["completed"] is True
+
+
+def verify_installed_owner_setup(*, first_boot):
+    require_disposable_guest()
+    progress("owner-authentication")
+    if first_boot:
+        # Keep the graphical writer idle while the disposable console fixture
+        # walks the installed enrollment and wizard backend in sequence.
+        run("systemctl", "stop", "haos-setup-desktop.service")
+        run("haos-owner", "stop")
+    proof = owner_authentication_proof(first_boot=first_boot)
+    if first_boot:
+        progress("setup-finalization")
+        complete_installed_setup()
+        proof["installed_firstboot_gate_denied_before_enrollment"] = True
+        proof["installed_firstboot_gate_denied_after_console_enrollment"] = True
+    progress("setup-desktop-gate")
+    assert_installed_setup_gate("desktop")
+    proof["installed_firstboot_gate_desktop_after_enrollment"] = True
+    if first_boot:
+        run("haos-owner", "start")
+        # A normal user reboots after the wizard. The disposable fixture
+        # must exercise the desktop now and still perform the second boot.
+        run("systemctl", "restart", "greetd.service")
+    return proof
+
+
 def main():
     require_disposable_guest()
     progress("device-identity")
@@ -379,25 +420,7 @@ def main():
         progress("firstboot-gate")
         assert_installed_setup_gate("setup")
         assert not active("greetd.service"), "greetd opened before owner enrollment"
-    progress("owner-authentication")
-    if not stamp.exists():
-        # Fresh production systems hold execution until the owner is enrolled.
-        run("haos-owner", "stop")
-        installed_owner_proof = owner_authentication_proof(first_boot=True)
-        run("haos-owner", "start")
-    else:
-        installed_owner_proof = owner_authentication_proof(first_boot=False)
-    # The acceptance fixture provisions its owner through the independent
-    # physical console, not the new GUI. Verify the transition explicitly.
-    assert_installed_setup_gate("desktop")
-    installed_owner_proof["installed_firstboot_gate_desktop_after_enrollment"] = True
-    if not stamp.exists():
-        installed_owner_proof["installed_firstboot_gate_denied_before_enrollment"] = True
-        # Production GUI calls for a reboot. This disposable console-auth
-        # fixture instead restarts greetd after the enrollment gate passes.
-        # It must never be called while the root setup window still runs.
-        run("systemctl", "stop", "haos-setup-desktop.service")
-        run("systemctl", "restart", "greetd.service")
+    installed_owner_proof = verify_installed_owner_setup(first_boot=not stamp.exists())
     progress("runtime-readiness")
     wait_for(lambda: active("haos-controller.service"))
     wait_for(health)
