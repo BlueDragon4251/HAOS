@@ -28,7 +28,8 @@ B = "42514251-0000-4000-8000-000000000002"
 C = "42514251-0000-4000-8000-000000000003"
 PROBE_STARTED = time.monotonic()
 PHASES = frozenset({"device-identity", "firstboot-gate", "owner-authentication", "owner-console-enrollment", "owner-pam",
-    "setup-finalization", "setup-desktop-gate", "runtime-readiness",
+    "setup-finalization", "setup-gate-after-console", "setup-profile-name",
+    "setup-gate-after-name", "setup-receipt", "setup-desktop-gate", "runtime-readiness",
     "observer-boundaries", "theme-watchdog-rollback", "encrypted-backup-restore", "scheduled-backup-restore",
     "live-ledger-backup-restore", "foreign-owner-volume-setup", "volume-read-write",
     "volume-read-only", "ui-restart-and-journal", "reboot-persistence", "complete"})
@@ -370,12 +371,28 @@ def complete_installed_setup():
     # Exercise the installed wizard backend, not a forged receipt. Headless
     # acceptance intentionally does not claim that the physical GUI was used.
     from haos import initial_setup
-    assert_installed_setup_gate("setup")
-    profile = initial_setup.configure_normal_user("HAOS Acceptance")
-    assert profile["display_name_configured"] is True
-    assert_installed_setup_gate("setup")
-    receipt = initial_setup.finalize()
-    assert receipt["completed"] is True
+    from haos.setup_errors import describe_error
+    try:
+        progress("setup-gate-after-console")
+        assert_installed_setup_gate("setup")
+        progress("setup-profile-name")
+        profile = initial_setup.configure_normal_user("HAOS Acceptance")
+        assert profile["display_name_configured"] is True
+        progress("setup-gate-after-name")
+        assert_installed_setup_gate("setup")
+        progress("setup-receipt")
+        receipt = initial_setup.finalize()
+        assert receipt["completed"] is True
+    except Exception as error:
+        # The host publishes only known diagnostic codes. Do not copy the
+        # graphical details, stderr, or exception text into this marker.
+        code = describe_error(error).code
+        if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+            if error.cmd == ["/usr/bin/systemctl", "restart", "haos-owner-ready.service"]:
+                code = ("HAOS-OWNER-READY-TIMEOUT" if isinstance(error, subprocess.TimeoutExpired)
+                        else "HAOS-OWNER-READY-FAILED")
+        print(f"HAOS_SETUP_ERROR_CODE={code}", flush=True)
+        raise
 
 
 def verify_installed_owner_setup(*, first_boot):
