@@ -240,3 +240,51 @@ def test_namespace_configuration_failure_closes_its_actual_fixture_descriptor(tm
     assert len(descriptors) == 1
     with pytest.raises(OSError):
         os.fstat(descriptors[0])
+
+
+def test_enrollment_acknowledges_actual_recovery_code_prompt(monkeypatch):
+    # Real PTY, production password and confirmation prompts, fake account and
+    # recovery store. No host identities or credentials are changed.
+    program = """
+import signal
+import sys
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+from haos import enrollment, owner, owner_recovery
+signal.alarm(5)
+def enroll(username, password, **kwargs):
+    assert username == "test-owner"
+    assert password == "disposable-owner-fixture!Aa42"
+enrollment.enroll = enroll
+owner.audit = lambda *args: None
+owner_recovery.require_console = lambda: None
+owner_recovery.enrolled_owner = lambda username: SimpleNamespace(pw_uid=42)
+owner_recovery.RecoveryCodes = lambda: SimpleNamespace(
+    issue=lambda uid: [str(i) * 43 for i in range(10)])
+enrollment.enroll_interactive(sys.argv[2])
+owner_recovery.print_codes(sys.argv[2])
+"""
+    original_drive = guest.drive_owner_console
+
+    def drive(argv, exchanges):
+        assert argv == ["/usr/bin/haos-owner", "enroll", "test-owner"]
+        source = Path(__file__).resolve().parents[2] / "linux/haos"
+        return original_drive([sys.executable, "-c", program, str(source), argv[2]], exchanges)
+
+    monkeypatch.setattr(guest, "require_disposable_guest", lambda: None)
+    monkeypatch.setattr(guest, "drive_owner_console", drive)
+    assert guest.enroll_owner_at_console("test-owner", "disposable-owner-fixture!Aa42") == "0" * 43
+
+
+@pytest.mark.parametrize("prompt,answer", [
+    ("New owner password", "disposable-owner-fixture!Aa42"),
+    ("Single-use recovery code", "R" * 43),
+])
+def test_owner_console_rejects_echoed_secrets(monkeypatch, prompt, answer):
+    monkeypatch.setattr(guest, "require_disposable_guest", lambda: None)
+    program = "import sys; input(sys.argv[1] + ': ')"
+    with pytest.raises(RuntimeError, match="echoed a credential") as error:
+        guest.drive_owner_console([sys.executable, "-c", program, prompt], [
+            guest.ConsoleExchange(prompt.encode(), answer, secret=True),
+        ])
+    assert answer not in str(error.value)

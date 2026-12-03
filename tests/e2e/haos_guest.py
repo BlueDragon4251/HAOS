@@ -17,6 +17,7 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, "/usr/lib/haos")
 from haos.sandbox import command, trusted_json
@@ -51,6 +52,12 @@ def require_disposable_guest():
         raise PermissionError("missing or untrusted disposable guest marker")
 
 
+class ConsoleExchange(NamedTuple):
+    prompt: bytes
+    answer: str
+    secret: bool
+
+
 def drive_owner_console(argv, exchanges):
     require_disposable_guest()
     master, slave = pty.openpty()
@@ -72,8 +79,8 @@ def drive_owner_console(argv, exchanges):
                 output += block
                 if len(output) > 65536:
                     raise RuntimeError("owner enrollment console output exceeded its limit")
-                if prompts < len(exchanges) and exchanges[prompts][0] in output and output.rstrip().endswith(b":"):
-                    os.write(master, exchanges[prompts][1].encode() + b"\n")
+                if prompts < len(exchanges) and exchanges[prompts].prompt in output and output.rstrip().endswith(b":"):
+                    os.write(master, exchanges[prompts].answer.encode() + b"\n")
                     prompts += 1
             if process.poll() is not None and not ready:
                 break
@@ -85,10 +92,9 @@ def drive_owner_console(argv, exchanges):
         # Never put captured conversations or submitted credentials into a diagnostic exception.
         if prompts != len(exchanges):
             raise RuntimeError("installed owner console did not finish its authentication exchange")
-        for prompt, answer in exchanges:
-            if b"password" in prompt.lower() or b"code" in prompt.lower():
-                if answer.encode() in output:
-                    raise RuntimeError("installed owner console echoed a credential")
+        for exchange in exchanges:
+            if exchange.secret and exchange.answer.encode() in output:
+                raise RuntimeError("installed owner console echoed a credential")
         return code, output
     finally:
         if process.poll() is None:
@@ -99,7 +105,10 @@ def drive_owner_console(argv, exchanges):
 
 def enroll_owner_at_console(username, password):
     code, output = drive_owner_console(["/usr/bin/haos-owner", "enroll", username], [
-        (b"New owner password", password), (b"Repeat owner password", password)])
+        ConsoleExchange(b"New owner password", password, secret=True),
+        ConsoleExchange(b"Repeat owner password", password, secret=True),
+        ConsoleExchange(b"Save ALL recovery codes offline, then type SAVED to continue:", "SAVED", secret=False),
+    ])
     if code != 0:
         raise RuntimeError("installed owner console enrollment failed")
     import re
@@ -160,8 +169,12 @@ def owner_authentication_proof(*, first_boot):
     if not first_boot:
         replacement = secrets.token_urlsafe(32) + "!Aa42"
         code, _ = drive_owner_console(["/usr/bin/haos-recovery"], [
-            (b"Enrolled owner account", username), (b"Single-use recovery code", recovery_code),
-            (b"Action:", "reset-password"), (b"New owner password", replacement), (b"Repeat owner password", replacement)])
+            ConsoleExchange(b"Enrolled owner account", username, secret=False),
+            ConsoleExchange(b"Single-use recovery code", recovery_code, secret=True),
+            ConsoleExchange(b"Action:", "reset-password", secret=False),
+            ConsoleExchange(b"New owner password", replacement, secret=True),
+            ConsoleExchange(b"Repeat owner password", replacement, secret=True),
+        ])
         if code != 0:
             raise RuntimeError("installed independent owner recovery failed")
         assert authentication("-S", "-k", "/usr/bin/haos-owner", "status", supplied=password).returncode != 0
@@ -170,7 +183,9 @@ def owner_authentication_proof(*, first_boot):
             raise RuntimeError("recovered owner password was not accepted")
         # The same code cannot perform a second recovery.
         replay, _ = drive_owner_console(["/usr/bin/haos-recovery"], [
-            (b"Enrolled owner account", username), (b"Single-use recovery code", recovery_code)])
+            ConsoleExchange(b"Enrolled owner account", username, secret=False),
+            ConsoleExchange(b"Single-use recovery code", recovery_code, secret=True),
+        ])
         assert replay != 0
         secret_path.unlink()
         private.rmdir()
