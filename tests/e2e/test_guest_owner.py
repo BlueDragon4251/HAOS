@@ -413,3 +413,27 @@ def test_host_logs_a_fixed_setup_error_and_never_unknown_codes(tmp_path):
     assert result.stderr == (
         "guest assertions failed on boot 1; last phase: setup-receipt; setup code: HAOS-OWNER-READY-FAILED\n"
     )
+
+
+@pytest.mark.parametrize("uid,gid,home,expected", [
+    (1001, 1001, "/home/hermes", "uid_ok=1 primary_gid_nonzero=1 home=home"),
+    (1001, 1001, "/var/home/hermes", "uid_ok=1 primary_gid_nonzero=1 home=var-home"),
+    (999, 0, "/private/fixture", "uid_ok=0 primary_gid_nonzero=0 home=other"),
+])
+def test_guest_profile_account_report_never_prints_identity(monkeypatch, uid, gid, home, expected):
+    monkeypatch.setattr(guest, "require_disposable_guest", lambda: None)
+    monkeypatch.setattr(guest.pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=uid, pw_gid=gid, pw_dir=home))
+    assert guest.observer_profile_account_report() == expected
+
+
+def test_host_profile_account_diagnostic_filters_unrecognized_fields(tmp_path):
+    result = run_host_acceptance_receipt(tmp_path,
+        'HAOS_ACCEPTANCE_PROGRESS={"phase":"setup-profile-name","elapsed_seconds":12}\r\n'
+        '[  12.01] python3[2224]: HAOS_SETUP_ERROR_CODE=HAOS-PROFILE-ACCOUNT\n'
+        '[  12.02] python3[2224]: HAOS_PROFILE_ACCOUNT=uid_ok=1 primary_gid_nonzero=1 home=var-home\r\n'
+        'HAOS_PROFILE_ACCOUNT=uid_ok=1 primary_gid_nonzero=1 home=/private/fixture\n'
+        'HAOS_ACCEPTANCE_FAILED\n')
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == ("guest assertions failed on boot 1; last phase: setup-profile-name; "
+                             "setup code: HAOS-PROFILE-ACCOUNT; observer uid_ok=1 primary_gid_nonzero=1 home=var-home\n")

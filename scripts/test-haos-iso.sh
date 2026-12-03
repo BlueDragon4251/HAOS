@@ -153,6 +153,12 @@ if failed:
     known = re.findall(r'(?:^|: )HAOS_SETUP_ERROR_CODE=([A-Z-]{1,48})$', before_failure, re.M)
     code = next((value for value in reversed(known) if value in setup_codes), None)
     suffix = f'; setup code: {code}' if code else ''
+    if code == 'HAOS-PROFILE-ACCOUNT' and phase == 'setup-profile-name':
+        # Reconstruct the diagnostic from exact bounded fields, not guest text.
+        accounts = re.findall(r'(?:^|: )HAOS_PROFILE_ACCOUNT=uid_ok=([01]) primary_gid_nonzero=([01]) home=(home|var-home|other)\r?$', before_failure, re.M)
+        if accounts:
+            uid_ok, gid_ok, home = accounts[-1]
+            suffix += f'; observer uid_ok={uid_ok} primary_gid_nonzero={gid_ok} home={home}'
     raise SystemExit(f'guest assertions failed on boot {stage}; last phase: {phase}{suffix}')
 reports = re.findall(r'HAOS_ACCEPTANCE_JSON=(\{[^\r\n]+\})', serial)
 if not reports:
