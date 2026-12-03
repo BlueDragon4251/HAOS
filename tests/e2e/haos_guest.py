@@ -366,6 +366,13 @@ def verify_agent_local_network_guard(agent, port):
     assert result.returncode == 0, "agent reached a privileged localhost listener"
 
 
+def observer_profile_account_report():
+    require_disposable_guest()
+    entry = pwd.getpwnam("hermes")
+    home = {"/home/hermes": "home", "/var/home/hermes": "var-home"}.get(entry.pw_dir, "other")
+    return f"uid_ok={int(entry.pw_uid >= 1000)} primary_gid_nonzero={int(entry.pw_gid != 0)} home={home}"
+
+
 def complete_installed_setup():
     require_disposable_guest()
     # Exercise the installed wizard backend, not a forged receipt. Headless
@@ -392,6 +399,8 @@ def complete_installed_setup():
                 code = ("HAOS-OWNER-READY-TIMEOUT" if isinstance(error, subprocess.TimeoutExpired)
                         else "HAOS-OWNER-READY-FAILED")
         print(f"HAOS_SETUP_ERROR_CODE={code}", flush=True)
+        if code == "HAOS-PROFILE-ACCOUNT":
+            print(f"HAOS_PROFILE_ACCOUNT={observer_profile_account_report()}", flush=True)
         raise
 
 
