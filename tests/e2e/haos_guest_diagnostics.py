@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -24,7 +25,7 @@ def collect():
     # Fixed commands only. Never dump process environments, credentials or config.
     commands = [("resolver path metadata", ["namei", "--long", "/etc/resolv.conf"]),
         ("unit states", ["systemctl", "show", *UNITS,
-        "--property=Id,LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,ConditionResult,MainPID,CPUUsageNSec,MemoryCurrent,TasksCurrent"]),
+        "--property=Id,LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,NRestarts,ConditionResult,MainPID,CPUUsageNSec,MemoryCurrent,TasksCurrent"]),
         # A combined journal can hide the backend's earlier startup behind the
         # owner's expected negative authentication tests. Keep its own bounded
         # journal and filesystem measurements distinct, without argv or env.
@@ -50,6 +51,35 @@ def collect():
     return reports
 
 
+def backend_summary(reports):
+    outputs = {row["name"]: row["output"] for row in reports if row.get("returncode") == 0}
+    properties = {}
+    for unit in re.split(r"\n\s*\n", outputs.get("unit states", "").strip()):
+        fields = dict(line.split("=", 1) for line in unit.splitlines() if "=" in line)
+        if fields.get("Id") == "haos-hermes.service":
+            properties = fields
+            break
+    choices = {
+        "ActiveState": {"active", "inactive", "failed", "activating", "deactivating", "reloading"},
+        "SubState": {"running", "dead", "failed", "auto-restart", "start", "start-pre", "stop", "exited"},
+        "Result": {"success", "exit-code", "signal", "timeout", "core-dump", "resources",
+                   "start-limit-hit", "oom-kill", "dependency", "protocol", "watchdog"},
+    }
+    out = {key: value if value in allowed else "unknown"
+           for key, allowed in choices.items() for value in (properties.get(key),)}
+    for key in ("ExecMainCode", "ExecMainStatus", "NRestarts"):
+        value = properties.get(key, "")
+        out[key] = value if re.fullmatch(r"[0-9]{1,6}", value) else "unknown"
+    listener = outputs.get("backend listener")
+    out["Listener"] = ("unknown" if listener is None else
+                       "yes" if any(re.match(r"^LISTEN\s", line) for line in listener.splitlines()) else "no")
+    stages = re.findall(r'\{"event":\s*"backend\.startup",\s*"stage":\s*'
+                        r'"(web-import|gui-registration|cli-import|canonical-cli|returned)"\}\s*$',
+                        outputs.get("backend startup journal", ""), re.M)
+    out["Stage"] = stages[-1] if stages else "unknown"
+    return " ".join(f"{key}={value}" for key, value in out.items())
+
+
 def main():
     require_disposable_guest()
     result = os.environ.get("SERVICE_RESULT", "unknown")
@@ -57,7 +87,9 @@ def main():
         return
     print("HAOS_ACCEPTANCE_FAILED", flush=True)
     try:
-        print("HAOS_DIAGNOSTICS_JSON=" + json.dumps({"service_result": result, "reports": collect()}), flush=True)
+        reports = collect()
+        print("HAOS_BACKEND_SUMMARY=" + backend_summary(reports), flush=True)
+        print("HAOS_DIAGNOSTICS_JSON=" + json.dumps({"service_result": result, "reports": reports}), flush=True)
     finally:
         # The host rejects the failure marker after QEMU exits. This preserves the
         # actual guest error instead of hiding it behind a 30-minute host timeout.

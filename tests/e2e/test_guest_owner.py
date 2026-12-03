@@ -479,3 +479,54 @@ def test_runtime_readiness_reports_exact_failed_check_without_skipping_any(monke
         'HAOS_ACCEPTANCE_PROGRESS={"phase":"runtime-herald-desktop","elapsed_seconds":12}\n'
         'test-private-traceback\nHAOS_ACCEPTANCE_FAILED\n')
     assert result.stderr == "guest assertions failed on boot 1; last phase: runtime-herald-desktop\n"
+
+
+@pytest.mark.parametrize("response,error,category", [
+    (True, None, "ready"), (False, None, "not-ready"),
+    (None, guest.urllib.error.URLError(ConnectionRefusedError("private")), "connection-refused"),
+    (None, guest.urllib.error.URLError(TimeoutError("private")), "timeout"),
+    (None, guest.urllib.error.HTTPError("http://private", 403, "private", None, None), "http-403"),
+    (None, ValueError("private"), "invalid-json"),
+    (None, OSError("private"), "transport-error"),
+])
+def test_health_outcome_is_fixed(monkeypatch, response, error, category):
+    def health():
+        if error is not None:
+            raise error
+        return response
+
+    monkeypatch.setattr(guest, "health", health)
+    assert guest.health_outcome() == category
+
+
+def test_health_failure_reports_last_poll_only(monkeypatch, capsys):
+    outcomes = iter(("connection-refused", "http-503"))
+    monkeypatch.setattr(guest, "health_outcome", lambda: next(outcomes))
+
+    def wait(predicate, seconds=180):
+        assert seconds == 180
+        assert not predicate()
+        assert not predicate()
+        raise TimeoutError("unchanged wait")
+
+    monkeypatch.setattr(guest, "wait_for", wait)
+    with pytest.raises(TimeoutError):
+        guest.wait_for_health()
+    assert capsys.readouterr().out == "HAOS_HEALTH_OUTCOME=http-503\n"
+
+
+def test_public_backend_diagnostic_drops_unrecognized_data(tmp_path):
+    result = run_host_acceptance_receipt(tmp_path,
+        'HAOS_ACCEPTANCE_PROGRESS={"phase":"runtime-health","elapsed_seconds":12}\r\n'
+        'python[2]: HAOS_HEALTH_OUTCOME=connection-refused\r\n'
+        'HAOS_HEALTH_OUTCOME=private-url\n'
+        'HAOS_ACCEPTANCE_FAILED\n'
+        'python[3]: HAOS_BACKEND_SUMMARY=ActiveState=failed SubState=failed Result=exit-code '
+        'ExecMainCode=1 ExecMainStatus=203 NRestarts=5 Listener=no Stage=canonical-cli\r\n'
+        'HAOS_BACKEND_SUMMARY=ActiveState=private\n'
+        'HAOS_DIAGNOSTICS_JSON={"secret":"private-token"}\n')
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == ("guest assertions failed on boot 1; last phase: runtime-health; "
+                             "health: connection-refused; Hermes: failed/failed result=exit-code "
+                             "code=1 status=203 restarts=5 listener=no startup=canonical-cli\n")

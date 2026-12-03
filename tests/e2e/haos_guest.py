@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import NamedTuple
@@ -223,6 +224,37 @@ def wait_for(fn, seconds=180):
 def health():
     with urllib.request.urlopen("http://127.0.0.1:9119/api/health", timeout=5) as response:
         return json.load(response).get("ok") is True
+
+
+def health_outcome():
+    try:
+        return "ready" if health() else "not-ready"
+    except urllib.error.HTTPError as error:
+        return f"http-{error.code}" if type(error.code) is int and 100 <= error.code <= 599 else "http-error"
+    except (OSError, ValueError, AttributeError) as error:
+        reason = error.reason if isinstance(error, urllib.error.URLError) else error
+        if isinstance(reason, ConnectionRefusedError):
+            return "connection-refused"
+        if isinstance(reason, TimeoutError):
+            return "timeout"
+        if isinstance(reason, (ValueError, AttributeError)):
+            return "invalid-json"
+        return "transport-error"
+
+
+def wait_for_health():
+    last = "unreported"
+
+    def ready():
+        nonlocal last
+        last = health_outcome()
+        return last == "ready"
+
+    try:
+        wait_for(ready)
+    except TimeoutError:
+        print(f"HAOS_HEALTH_OUTCOME={last}", flush=True)
+        raise
 
 
 def active(unit):
@@ -436,7 +468,7 @@ def verify_runtime_readiness():
     progress("runtime-readiness")
     checks = (
         ("runtime-controller", lambda: active("haos-controller.service")),
-        ("runtime-health", health),
+        ("runtime-health", wait_for_health),
         ("runtime-greetd", lambda: active("greetd.service")),
         ("runtime-observer-security", lambda: active("haos-observer-security.service")),
         ("runtime-network", lambda: active("haos-network.service")),
@@ -445,7 +477,10 @@ def verify_runtime_readiness():
     )
     for phase, condition in checks:
         progress(phase)
-        wait_for(condition)
+        if phase == "runtime-health":
+            condition()
+        else:
+            wait_for(condition)
 
 
 def main():

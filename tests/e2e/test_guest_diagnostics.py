@@ -71,3 +71,22 @@ def test_unavailable_diagnostics_still_report_original_failure_and_power_off(mon
     monkeypatch.setattr(diagnostics.subprocess, "run", run)
     diagnostics.main()
     assert commands[-1] == ["systemctl", "--no-block", "poweroff"]
+
+
+def test_backend_summary_is_bounded_and_only_reports_hermes():
+    reports = [
+        {"name": "unit states", "returncode": 0, "output":
+         "Id=haos-controller.service\nActiveState=active\n\n"
+         "Id=haos-hermes.service\nActiveState=failed\nSubState=failed\n"
+         "Result=exit-code\nExecMainCode=1\nExecMainStatus=203\nNRestarts=5\nMainPID=1234\n"},
+        {"name": "backend listener", "returncode": 0, "output":
+         "State Recv-Q Send-Q Local Address:Port\nLISTEN 0 128 127.0.0.1:9119\n"},
+        {"name": "backend startup journal", "returncode": 0, "output":
+         'python[1234]: {"event":"backend.startup","stage":"canonical-cli"}\n'
+         'python[1234]: {"event":"backend.startup","stage":"private-path"}\n'},
+    ]
+    assert diagnostics.backend_summary(reports) == (
+        "ActiveState=failed SubState=failed Result=exit-code ExecMainCode=1 "
+        "ExecMainStatus=203 NRestarts=5 Listener=yes Stage=canonical-cli"
+    )
+    assert "Listener=unknown Stage=unknown" in diagnostics.backend_summary([])

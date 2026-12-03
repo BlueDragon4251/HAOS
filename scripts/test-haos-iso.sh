@@ -131,7 +131,7 @@ phases = frozenset({
     'volume-read-write', 'volume-read-only', 'ui-restart-and-journal',
     'reboot-persistence', 'complete',
 })
-before_failure, failed, _ = serial.partition('HAOS_ACCEPTANCE_FAILED')
+before_failure, failed, after_failure = serial.partition('HAOS_ACCEPTANCE_FAILED')
 phase = 'unreported'
 for line in before_failure.splitlines():
     marker = re.search(r'(?:^|: )HAOS_ACCEPTANCE_PROGRESS=(\{.{1,256}\})$', line)
@@ -161,6 +161,23 @@ if failed:
         if accounts:
             uid_ok, gid_ok, home = accounts[-1]
             suffix += f'; observer uid_ok={uid_ok} primary_gid_nonzero={gid_ok} home={home}'
+    if phase == 'runtime-health':
+        outcomes = re.findall(r'(?:^|: )HAOS_HEALTH_OUTCOME=(connection-refused|timeout|http-[1-5][0-9]{2}|http-error|invalid-json|not-ready|transport-error|unreported)\r?$', before_failure, re.M)
+        if outcomes:
+            suffix += f'; health: {outcomes[-1]}'
+        # Accept the compact diagnostic only after the failure marker. Never
+        # print the adjacent, unbounded raw diagnostic JSON.
+        backend = re.findall(
+            r'(?:^|: )HAOS_BACKEND_SUMMARY=ActiveState=(active|inactive|failed|activating|deactivating|reloading|unknown)'
+            r' SubState=(running|dead|failed|auto-restart|start|start-pre|stop|exited|unknown)'
+            r' Result=(success|exit-code|signal|timeout|core-dump|resources|start-limit-hit|oom-kill|dependency|protocol|watchdog|unknown)'
+            r' ExecMainCode=([0-9]{1,6}|unknown) ExecMainStatus=([0-9]{1,6}|unknown) NRestarts=([0-9]{1,6}|unknown)'
+            r' Listener=(yes|no|unknown) Stage=(web-import|gui-registration|cli-import|canonical-cli|returned|unknown)\r?$',
+            after_failure, re.M)
+        if backend:
+            state, substate, result, exec_code, exec_status, restarts, listener, stage_name = backend[-1]
+            suffix += (f'; Hermes: {state}/{substate} result={result} code={exec_code} status={exec_status}'
+                       f' restarts={restarts} listener={listener} startup={stage_name}')
     raise SystemExit(f'guest assertions failed on boot {stage}; last phase: {phase}{suffix}')
 reports = re.findall(r'HAOS_ACCEPTANCE_JSON=(\{[^\r\n]+\})', serial)
 if not reports:
