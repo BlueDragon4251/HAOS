@@ -30,6 +30,8 @@ PROBE_STARTED = time.monotonic()
 PHASES = frozenset({"device-identity", "firstboot-gate", "owner-authentication", "owner-console-enrollment", "owner-pam",
     "setup-finalization", "setup-gate-after-console", "setup-profile-name",
     "setup-gate-after-name", "setup-receipt", "setup-desktop-gate", "runtime-readiness",
+    "runtime-controller", "runtime-health", "runtime-greetd", "runtime-observer-security",
+    "runtime-network", "runtime-herald-desktop",
     "observer-boundaries", "theme-watchdog-rollback", "encrypted-backup-restore", "scheduled-backup-restore",
     "live-ledger-backup-restore", "foreign-owner-volume-setup", "volume-read-write",
     "volume-read-only", "ui-restart-and-journal", "reboot-persistence", "complete"})
@@ -429,6 +431,23 @@ def verify_installed_owner_setup(*, first_boot):
     return proof
 
 
+def verify_runtime_readiness():
+    require_disposable_guest()
+    progress("runtime-readiness")
+    checks = (
+        ("runtime-controller", lambda: active("haos-controller.service")),
+        ("runtime-health", health),
+        ("runtime-greetd", lambda: active("greetd.service")),
+        ("runtime-observer-security", lambda: active("haos-observer-security.service")),
+        ("runtime-network", lambda: active("haos-network.service")),
+        ("runtime-herald-desktop", lambda: subprocess.run(
+            ["pgrep", "-u", "hermes", "-f", "/usr/share/herald-os/app/"], capture_output=True).returncode == 0),
+    )
+    for phase, condition in checks:
+        progress(phase)
+        wait_for(condition)
+
+
 def main():
     require_disposable_guest()
     progress("device-identity")
@@ -447,13 +466,7 @@ def main():
         assert_installed_setup_gate("setup")
         assert not active("greetd.service"), "greetd opened before owner enrollment"
     installed_owner_proof = verify_installed_owner_setup(first_boot=not stamp.exists())
-    progress("runtime-readiness")
-    wait_for(lambda: active("haos-controller.service"))
-    wait_for(health)
-    wait_for(lambda: active("greetd.service"))
-    wait_for(lambda: active("haos-observer-security.service"))
-    wait_for(lambda: active("haos-network.service"))
-    wait_for(lambda: subprocess.run(["pgrep", "-u", "hermes", "-f", "/usr/share/herald-os/app/"], capture_output=True).returncode == 0)
+    verify_runtime_readiness()
     progress("observer-boundaries")
     observer = pwd.getpwnam("hermes")
     administrator_gids = {g.gr_gid for g in grp.getgrall() if g.gr_name in {"wheel", "sudo", "admin"}}

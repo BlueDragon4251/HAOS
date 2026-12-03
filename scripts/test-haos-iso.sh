@@ -124,6 +124,8 @@ phases = frozenset({
     'device-identity', 'firstboot-gate', 'owner-authentication', 'owner-console-enrollment', 'owner-pam',
     'setup-finalization', 'setup-gate-after-console', 'setup-profile-name',
     'setup-gate-after-name', 'setup-receipt', 'setup-desktop-gate', 'runtime-readiness',
+    'runtime-controller', 'runtime-health', 'runtime-greetd', 'runtime-observer-security',
+    'runtime-network', 'runtime-herald-desktop',
     'observer-boundaries', 'theme-watchdog-rollback', 'encrypted-backup-restore',
     'scheduled-backup-restore', 'live-ledger-backup-restore', 'foreign-owner-volume-setup',
     'volume-read-write', 'volume-read-only', 'ui-restart-and-journal',

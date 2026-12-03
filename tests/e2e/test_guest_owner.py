@@ -437,3 +437,45 @@ def test_host_profile_account_diagnostic_filters_unrecognized_fields(tmp_path):
     assert result.stdout == ""
     assert result.stderr == ("guest assertions failed on boot 1; last phase: setup-profile-name; "
                              "setup code: HAOS-PROFILE-ACCOUNT; observer uid_ok=1 primary_gid_nonzero=1 home=var-home\n")
+
+
+def test_runtime_readiness_reports_exact_failed_check_without_skipping_any(monkeypatch, tmp_path):
+    steps = []
+    calls = []
+
+    def active(unit):
+        calls.append(unit)
+        return True
+
+    def health():
+        calls.append("health")
+        return True
+
+    def wait(condition):
+        assert condition()
+        if steps[-1] == "runtime-herald-desktop":
+            raise TimeoutError("fixture halted")
+
+    def pgrep(args, **kwargs):
+        assert args == ["pgrep", "-u", "hermes", "-f", "/usr/share/herald-os/app/"]
+        assert kwargs == {"capture_output": True}
+        calls.append("herald")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(guest, "require_disposable_guest", lambda: None)
+    monkeypatch.setattr(guest, "progress", steps.append)
+    monkeypatch.setattr(guest, "active", active)
+    monkeypatch.setattr(guest, "health", health)
+    monkeypatch.setattr(guest, "wait_for", wait)
+    with monkeypatch.context() as child:
+        child.setattr(guest.subprocess, "run", pgrep)
+        with pytest.raises(TimeoutError):
+            guest.verify_runtime_readiness()
+    assert steps == ["runtime-readiness", "runtime-controller", "runtime-health", "runtime-greetd",
+                     "runtime-observer-security", "runtime-network", "runtime-herald-desktop"]
+    assert calls == ["haos-controller.service", "health", "greetd.service",
+                     "haos-observer-security.service", "haos-network.service", "herald"]
+    result = run_host_acceptance_receipt(tmp_path,
+        'HAOS_ACCEPTANCE_PROGRESS={"phase":"runtime-herald-desktop","elapsed_seconds":12}\n'
+        'test-private-traceback\nHAOS_ACCEPTANCE_FAILED\n')
+    assert result.stderr == "guest assertions failed on boot 1; last phase: runtime-herald-desktop\n"
