@@ -22,17 +22,42 @@ on:
       - 'upstream/*.lock'
       - 'package*.json'
   workflow_dispatch:
+    inputs:
+      publish_development:
+        description: Push the development image, update dev-current and upload Netinstall artifacts
+        type: boolean
+        default: false
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: haos-netinstall-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify private bootstrap shell syntax
+        run: |
+          set -euo pipefail
+          bash -n scripts/netinstall/private-install.sh
+          bash -n scripts/netinstall/haos-install.sh
+          python3 -m venv /tmp/haos-ci-venv
+          /tmp/haos-ci-venv/bin/python -m pip install pytest
+          /tmp/haos-ci-venv/bin/python -m pytest -q linux/haos/tests/test_private_netinstall.py linux/haos/tests/test_dual_channel_install.py
+          node linux/haos/tests/desktop-network-policy.test.cjs
   netinstall:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_development
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -48,15 +73,6 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Verify private bootstrap shell syntax
-        run: |
-          set -euo pipefail
-          bash -n scripts/netinstall/private-install.sh
-          bash -n scripts/netinstall/haos-install.sh
-          python3 -m venv /tmp/haos-ci-venv
-          /tmp/haos-ci-venv/bin/python -m pip install pytest
-          /tmp/haos-ci-venv/bin/python -m pytest -q linux/haos/tests/test_private_netinstall.py linux/haos/tests/test_dual_channel_install.py
-          node linux/haos/tests/desktop-network-policy.test.cjs
       - name: Build the pinned HAOS shell
         run: |
           set -euo pipefail
@@ -165,7 +181,7 @@ jobs:
             echo 'This is not an accepted production release; signed-image, installer/UEFI boot, network and installed-guest verification remain separate.'
           } >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: success()
         with:
           name: haos-netinstall-x86_64-${{ github.sha }}
           path: |
@@ -173,5 +189,5 @@ jobs:
             output/SHA256SUMS
             output/IMAGE.txt
             output/haos-netinstall.ks
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14

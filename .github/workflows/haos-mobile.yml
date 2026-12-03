@@ -11,6 +11,11 @@ on:
       - '.github/workflows/haos-dual-iso.yml'
       - '.github/workflows/haos-netinstall.yml'
   workflow_dispatch:
+    inputs:
+      publish_artifacts:
+        description: Upload development artifacts to this repository
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -43,6 +48,7 @@ jobs:
           printf 'source_commit=%s\nartifact_kind=debug-apk\nproduction_release=false\n' \
             "$GITHUB_SHA" > "$(dirname "$APK")/BUILD-IDENTITY.txt"
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_artifacts
         with:
           name: haos-mobile-debug-apk
           path: |

@@ -1,9 +1,10 @@
 # HAOS integrated development candidate
 
 This document is an **acceptance contract**, not a statement that the
-whole OS is finished. GitHub Actions publishes independent outputs from the
-same source revision; stale artifacts from older commits never count as a
-source-matched release. The branch is `agent/haos-foundation` and PR #1
+whole OS is finished. Automatic checks on the development branch do not
+upload install media or push registry images. A release candidate requires
+explicitly exported outputs from the same source revision; older artifacts
+never count as a source-matched release. The branch is `agent/haos-foundation` and PR #1
 remains a draft.
 
 | Required evidence | GitHub Actions workflow | Output |
@@ -21,6 +22,14 @@ SHA or if a required corresponding artifact is missing/expired. **Passing
 this gate does not mark the software production-safe**: the Android APK
 is still a debug build, releases are unsigned and functionality may be
 incomplete.
+
+For a deliberately shared **development** candidate, manually run the Offline,
+Dual-Channel and Mobile workflows with `publish_artifacts` enabled, and
+Netinstall with `publish_development` enabled. These flags default to off.
+The upload destinations are GitHub Actions artifacts in this repository; they
+are not private releases. Netinstall also writes to GHCR and moves
+`dev-current`. It does not change GHCR visibility. Leave these options off
+when validating source without publishing.
 
 ## Installation paths
 

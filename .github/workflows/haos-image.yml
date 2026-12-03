@@ -3,15 +3,17 @@ name: HAOS x86_64 image and installer build
 on:
   push:
     branches: ['agent/haos-*']
-    # Harness/diagnostics-only edits retest an existing ISO; they do not need
-    # another multi-gigabyte image build. Keep actual image and guest inputs here.
+    # Build and test the exact source on one runner, without transferring media.
     paths:
       - 'linux/**'
       - 'apps/**'
       - 'packages/**'
       - 'plugins/**'
       - 'scripts/sync-upstream.sh'
+      - 'scripts/test-haos-iso.sh'
+      - 'scripts/haos-qemu-runtime.py'
       - 'tests/e2e/haos_guest.py'
+      - 'tests/e2e/haos_guest_diagnostics.py'
       - 'package*.json'
       - 'upstream/*.lock'
       - '.containerignore'
@@ -31,6 +33,11 @@ on:
       # disposable renderer probes. Required CI still executes every probe.
       - '!apps/desktop/scripts/test-*.mjs'
   workflow_dispatch:
+    inputs:
+      publish_artifacts:
+        description: Upload development ISO and evidence to this repository
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,13 +49,12 @@ concurrency:
 
 jobs:
   build:
-    # Prevent multiple expensive image builds for rapid commits. The QEMU
-    # install job uses a separate non-cancelling shared concurrency group.
+    # Serialize installed acceptance with manual existing-image replays.
     concurrency:
-      group: haos-image-build-${{ github.ref }}
-      cancel-in-progress: true
+      group: haos-installed-qemu-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 235
     steps:
       - uses: actions/checkout@v7
       - name: Reclaim unused toolchains on the disposable build runner
@@ -158,6 +164,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo podman run --rm localhost/haos:ci bash -euo pipefail -c '
+            bootc container lint
             rpm -q iwlwifi-mvm-firmware iwlwifi-mld-firmware iwlbluetooth-firmware alsa-sof-firmware
             firmware_files="$(rpm -ql iwlwifi-mvm-firmware)"
             grep -E "/iwlwifi-so-a0-gf-a0-89\\.ucode(\\.xz)?$" <<< "$firmware_files"
@@ -192,9 +199,27 @@ jobs:
                                       'image catalog and npm build graph require embedded-component, vulnerability and license review before release']}
           Path('evidence/build-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
           PY
+      - name: Verify the local ISO and prepare the VM tools
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          (cd evidence && sha256sum -c SHA256SUMS)
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf p7zip-full e2fsprogs acl ripgrep
+          if [[ -c /dev/kvm ]]; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm || echo 'KVM ACL unavailable; the harness will probe TCG'
+          fi
+          df -h /
+      - name: Install, enforce multi-disk boundaries and verify both boots
+        run: |
+          set -euo pipefail
+          bash scripts/test-haos-iso.sh evidence/haos-x86_64-development.iso vm-evidence
+          test -s vm-evidence/acceptance-1.json
+          test -s vm-evidence/acceptance-2.json
+          echo 'Installed acceptance passed on both boots.'
       - name: Upload small build identity and checksum evidence separately
         uses: actions/upload-artifact@v4
-        if: always()
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_artifacts
         with:
           name: haos-build-metadata-${{ github.sha }}
           path: |
@@ -220,7 +245,7 @@ jobs:
           retention-days: 7
       - name: Retain full actual image catalogs separately from bounded metadata
         uses: actions/upload-artifact@v4
-        if: always()
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_artifacts
         with:
           name: haos-image-sbom-${{ github.sha }}
           path: |
@@ -236,47 +261,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_artifacts
         with:
           name: haos-x86_64-build-${{ github.sha }}
           path: evidence/
           if-no-files-found: error
           retention-days: 7
-
-  install:
-    name: Install and verify in disposable QEMU
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 210
-    concurrency:
-      # Share the execution slot with existing-ISO acceptance. A new source
-      # must not interrupt an installed guest or start another costly TCG VM.
-      group: haos-installed-qemu-${{ github.ref }}
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v7
-      - name: Reclaim unused SDKs on the disposable VM runner
-        run: |
-          for path in /usr/share/dotnet /usr/local/lib/android /opt/ghc; do
-            if [[ -d "$path" ]]; then sudo rm -rf -- "$path"; fi
-          done
-          df -h /
-      - uses: actions/download-artifact@v4
-        with:
-          name: haos-x86_64-build-${{ github.sha }}
-          path: image-evidence
-      - name: Verify ISO checksum and prepare the VM tools
-        run: |
-          (cd image-evidence && sha256sum -c SHA256SUMS)
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf p7zip-full e2fsprogs acl ripgrep
-          if [[ -c /dev/kvm ]]; then
-            sudo setfacl -m "u:$(id -un):rw" /dev/kvm || echo 'KVM ACL unavailable; the harness will probe TCG'
-          fi
-      - name: Install, enforce multi-disk boundaries and reboot
-        run: bash scripts/test-haos-iso.sh image-evidence/haos-x86_64-development.iso vm-evidence
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_artifacts
         with:
           name: haos-qemu-acceptance-${{ github.sha }}
           path: vm-evidence/

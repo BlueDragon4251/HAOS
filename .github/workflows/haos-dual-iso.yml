@@ -20,6 +20,11 @@ on:
       - '.github/workflows/haos-image.yml'
       - '.github/workflows/haos-netinstall.yml'
   workflow_dispatch:
+    inputs:
+      publish_artifacts:
+        description: Upload development artifacts to this repository
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -153,10 +158,10 @@ jobs:
             fi
             echo "Graphical boot not visible yet (poll $i/10)"
           done
-          echo "::error::QEMU did not display HAOS GUI; see screenshot debug artifact"
+          echo "::error::QEMU did not display HAOS GUI; screenshots remain local unless artifact upload was selected"
           exit 1
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: failure() && github.event_name == 'workflow_dispatch' && inputs.publish_artifacts
         with:
           name: haos-uefi-boot-debug-${{ github.sha }}
           path: |
@@ -171,7 +176,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
-        if: success()
+        if: success() && github.event_name == 'workflow_dispatch' && inputs.publish_artifacts
         with:
           name: haos-dual-channel-iso-${{ github.sha }}
           path: |

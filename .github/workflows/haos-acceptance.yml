@@ -1,9 +1,6 @@
 name: HAOS acceptance of an existing ISO
 
 on:
-  push:
-    branches: ['agent/haos-*']
-    paths: ['scripts/test-haos-iso.sh', 'scripts/haos-qemu-runtime.py', 'tests/e2e/**', '.github/workflows/haos-acceptance.yml']
   workflow_dispatch:
     inputs:
       image_run_id:

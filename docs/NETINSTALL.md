@@ -6,19 +6,21 @@ HAOS now has two separate installation paths:
    It contains Anaconda and installer drivers **but not the HAOS system image**.
    During installation, Anaconda fetches the HAOS Fedora-bootc OCI image from a registry.
 2. **Offline:** the previous large image-embedded bootc installer and its QEMU
-   acceptance flow remain unchanged.
+   acceptance flow test the installed guest locally on a disposable runner.
 
 This is a **development path**, not a stable/released installation. On the
 `agent/haos-foundation` branch, [the Netinstall workflow](../.github/workflows/haos-netinstall.yml)
-builds a fresh OCI image in a disposable GitHub runner, pushes the **dev-<commit>**
-tag to `ghcr.io/bluedragon4251/haos`, records the remote **sha256 digest**, and
+checks bootstrap code automatically, without GHCR writes. Only a manual run
+with `publish_development` enabled builds a fresh OCI image in a disposable
+runner, pushes the **dev-<commit>** and **dev-current** tags to `ghcr.io/bluedragon4251/haos`, records the remote **sha256 digest**, and
 makes a separate Fedora netinstall ISO with that digest as its immutable source.
 Neither large OCI layers nor a local server need to be stored on your laptop.
 
 ## Download and install
 
-1. Wait for the workflow **HAOS Netinstall (GHCR + small online installer)** to
-   finish. Download the `haos-netinstall-x86_64-<commit>` workflow artifact in
+1. If development publication is approved, run **HAOS Netinstall (GHCR +
+   small online installer)** with `publish_development` explicitly enabled.
+   Wait for this run to finish. Download the `haos-netinstall-x86_64-<commit>` workflow artifact in
    GitHub Actions. It includes the ISO, `SHA256SUMS`, `IMAGE.txt`, and the
    generated Kickstart. Artifacts expire after 14 days.
 2. On GitHub go to your profile/organization **Packages → haos → Package settings →
@@ -67,7 +69,7 @@ firmware availability is not yet proven on physical hardware.
   hosted service; check GitHub's then-current registry usage policy and public
   package settings. No personal laptop disk storage or self-hosted server needed
   for the image build or hosting.
-- Leave existing full ISO and its acceptance pipeline untouched. When CI can
+- Keep Netinstall acceptance separate from the full ISO. When CI can
   safely execute a **fresh Netinstall QEMU** with a public registry image,
   collect proof of UEFI boot, Anaconda source selection, installation and both
   installed boots before treating this as generally usable.
