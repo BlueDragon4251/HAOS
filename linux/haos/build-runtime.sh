@@ -14,7 +14,7 @@ uv sync --frozen --python /usr/bin/python3.11 --no-python-downloads --no-dev --e
 uv pip install --python .venv/bin/python --require-hashes --no-deps -r "$HAOS_RUNTIME_OVERLAY/requirements.txt"
 uv pip check --python .venv/bin/python
 # Isolated diagnostic branch only: pin and time the existing import spans.
-python3 "$HAOS_RUNTIME_OVERLAY/trace_web_import.py" hermes_cli/web_server.py
+python3 "$HAOS_RUNTIME_OVERLAY/trace_web_import.py" hermes_cli
 mkdir -p /usr/lib/haos/runtime-provenance
 cp "$HAOS_RUNTIME_OVERLAY/source.json" "$HAOS_RUNTIME_OVERLAY/requirements.txt" /usr/lib/haos/runtime-provenance/
 uv pip freeze --python .venv/bin/python > /usr/lib/haos/runtime-provenance/installed.txt

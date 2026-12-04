@@ -160,6 +160,8 @@ if service_age and int(service_age[-1]) <= 1800:
 timeline_fields = ('web-import', 'web-config', 'web-fastapi', 'web-lifecycle', 'web-helpers',
                    'web-routers', 'web-register', 'web-plugins', 'web-import-done',
                    'gui-registration', 'cli-import', 'canonical-cli',
+                   'cli-dispatch', 'cli-dashboard', 'cli-prep-runtime', 'cli-skills', 'cli-skills-done',
+                   'cli-plugins', 'cli-plugins-done', 'server-enter', 'server-uvicorn', 'server-run',
                    'app-enter', 'app-ready', 'post-bind', 'poll', 'deadline', 'verdict', 'http-ready')
 timeline = re.findall(r'(?:^|: )HAOS_STARTUP_TIMELINE=(' +
     r'invocation-unconfirmed|' + ' '.join(label + r'=(?:na|[0-9]{1,4})' for label in timeline_fields) +

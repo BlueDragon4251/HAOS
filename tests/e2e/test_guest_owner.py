@@ -693,7 +693,7 @@ def test_health_timeline_matches_invocation_and_filters_untrusted_values(monkeyp
     guest.report_health_timeline(49.0, 229.0, 230.0, 233.0)
     assert capsys.readouterr().out.splitlines() == [
         "HAOS_HEALTH_SERVICE_AGE_SECONDS=190",
-        "HAOS_STARTUP_TIMELINE=web-import=1 web-config=2 web-fastapi=na web-lifecycle=na web-helpers=na web-routers=na web-register=49 web-plugins=na web-import-done=52 gui-registration=55 cli-import=59 canonical-cli=79 "
+        "HAOS_STARTUP_TIMELINE=web-import=1 web-config=2 web-fastapi=na web-lifecycle=na web-helpers=na web-routers=na web-register=49 web-plugins=na web-import-done=52 gui-registration=55 cli-import=59 canonical-cli=79 cli-dispatch=na cli-dashboard=na cli-prep-runtime=na cli-skills=na cli-skills-done=na cli-plugins=na cli-plugins-done=na server-enter=na server-uvicorn=na server-run=na "
         "app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193",
         "HAOS_STARTUP_GROUPS=s30=pydantic s90=na s150=na",
     ]
@@ -707,13 +707,13 @@ def test_health_timeline_does_not_read_invocation_started_after_poll(monkeypatch
 
 
 def test_public_timeline_renders_only_fixed_bounded_fields(tmp_path):
-    timeline = "web-import=1 web-config=na web-fastapi=na web-lifecycle=na web-helpers=na web-routers=na web-register=na web-plugins=na web-import-done=52 gui-registration=na cli-import=59 canonical-cli=79 app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193"
+    timeline = "web-import=1 web-config=na web-fastapi=na web-lifecycle=na web-helpers=na web-routers=na web-register=na web-plugins=na web-import-done=52 gui-registration=na cli-import=59 canonical-cli=79 cli-dispatch=na cli-dashboard=na cli-prep-runtime=na cli-skills=na cli-skills-done=na cli-plugins=na cli-plugins-done=na server-enter=na server-uvicorn=na server-run=na app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193"
     result = run_host_acceptance_receipt(tmp_path,
         "HAOS_STARTUP_TIMELINE=" + timeline + "\r\n" +
         "HAOS_STARTUP_TIMELINE=" + timeline + " malicious-private-data\r\nHAOS_STARTUP_GROUPS=s30=pydantic s90=na s150=other\r\n"
         "HAOS_STARTUP_GROUPS=s30=private s90=na s150=other\r\nHAOS_ACCEPTANCE_FAILED\n")
     assert result.returncode == 1
-    assert "web-import=1s web-config=na web-fastapi=na web-lifecycle=na web-helpers=na web-routers=na web-register=na web-plugins=na web-import-done=52s gui-registration=na cli-import=59s canonical-cli=79s" in result.stdout
+    assert "web-import=1s web-config=na web-fastapi=na web-lifecycle=na web-helpers=na web-routers=na web-register=na web-plugins=na web-import-done=52s gui-registration=na cli-import=59s canonical-cli=79s cli-dispatch=na cli-dashboard=na cli-prep-runtime=na cli-skills=na cli-skills-done=na cli-plugins=na cli-plugins-done=na server-enter=na server-uvicorn=na server-run=na" in result.stdout
     assert "app-enter=141s app-ready=175s post-bind=180s poll=9s deadline=189s verdict=190s http-ready=193s" in result.stdout
     assert "Hermes startup sample groups (30/90/150s): pydantic/na/other" in result.stdout
     assert "private" not in result.stdout + result.stderr
