@@ -530,3 +530,14 @@ def test_public_backend_diagnostic_drops_unrecognized_data(tmp_path):
     assert result.stderr == ("guest assertions failed on boot 1; last phase: runtime-health; "
                              "health: connection-refused; Hermes: failed/failed result=exit-code "
                              "code=1 status=203 restarts=5 listener=no startup=canonical-cli\n")
+
+
+def test_public_startup_detail_uses_only_fixed_categories(tmp_path):
+    result = run_host_acceptance_receipt(tmp_path,
+        'HAOS_ACCEPTANCE_PROGRESS={"phase":"runtime-health","elapsed_seconds":12}\n'
+        'HAOS_ACCEPTANCE_FAILED\n'
+        'python[3]: HAOS_BACKEND_STARTUP_DETAIL=lifespan=waiting s30=cli s90=server s150=app\r\n'
+        'HAOS_BACKEND_STARTUP_DETAIL=lifespan=waiting s30=private s90=server s150=app\n')
+    assert result.returncode == 1
+    assert result.stderr == ("guest assertions failed on boot 1; last phase: runtime-health; "
+                             "lifespan=waiting samples-30/90/150=cli/server/app\n")

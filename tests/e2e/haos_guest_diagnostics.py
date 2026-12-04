@@ -33,6 +33,9 @@ def collect():
                                      "--unit", "haos-hermes.service"]),
         ("fixed filesystem capacity", ["df", "--block-size=1", "--output=target,fstype,size,avail", "/", "/var", "/sysroot"]),
         ("backend listener", ["ss", "--listening", "--tcp", "--numeric", "sport", "=", ":9119"]),
+        ("backend lifecycle", ["journalctl", "--boot", "--no-pager", "--output=cat", "--lines=24", "--reverse",
+            "--unit=haos-hermes.service", "--invocation=0",
+            "--grep=backend[.]startup-stack|Waiting for application startup[.]|Application startup (complete|failed)[.]"]),
         ("service journal", ["journalctl", "--boot", "--no-pager", "--output=short-monotonic", "--lines=120",
                              *[argument for unit in UNITS for argument in ("--unit", unit)]])]
     # Also redact the per-machine backend credential if a dependency logs it.
@@ -80,6 +83,57 @@ def backend_summary(reports):
     return " ".join(f"{key}={value}" for key, value in out.items())
 
 
+LIFECYCLE = {
+    "Waiting for application startup.": "waiting",
+    "Application startup complete.": "complete",
+    "Application startup failed. Exiting.": "failed",
+}
+
+
+def startup_detail(reports):
+    journal = next((row["output"] for row in reports if row.get("name") == "backend lifecycle"
+                    and row.get("returncode") == 0), None)
+    if journal is None:
+        return None
+    samples = dict.fromkeys((30, 90, 150), "unobserved")
+    phase = "unobserved"
+    # journalctl returns the newest matching rows first.
+    for raw in reversed(journal.splitlines()):
+        line = raw.strip()
+        message = re.sub(r"^(?:INFO|ERROR):\s+", "", line)
+        if message in LIFECYCLE:
+            phase = LIFECYCLE[message]
+        if not line.startswith("{") or len(line) > 4096:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("event") != "backend.startup-stack":
+            continue
+        elapsed, frames = event.get("elapsed_seconds"), event.get("frames")
+        if type(elapsed) is not int or elapsed not in samples or not isinstance(frames, list) or len(frames) > 12:
+            continue
+        bucket = "other"
+        for frame in frames:
+            if not isinstance(frame, dict):
+                continue
+            module, function = frame.get("module"), frame.get("function")
+            if module == "hermes/hermes_cli/web_server.py":
+                if function == "_lifespan":
+                    bucket = "app"
+                    break
+                if function in ("start_server", "_run_serve", "_serve"):
+                    bucket = "server"
+                    break
+            if module == "hermes/hermes_cli/main.py" and function in (
+                    "_dashboard_prepare_runtime", "_sync_bundled_skills_quietly", "cmd_dashboard"):
+                bucket = "cli"
+                break
+        samples[elapsed] = bucket
+    return f"lifespan={phase} " + " ".join(f"s{key}={value}" for key, value in samples.items())
+
+
 def main():
     require_disposable_guest()
     result = os.environ.get("SERVICE_RESULT", "unknown")
@@ -89,6 +143,9 @@ def main():
     try:
         reports = collect()
         print("HAOS_BACKEND_SUMMARY=" + backend_summary(reports), flush=True)
+        detail = startup_detail(reports)
+        if detail is not None:
+            print("HAOS_BACKEND_STARTUP_DETAIL=" + detail, flush=True)
         print("HAOS_DIAGNOSTICS_JSON=" + json.dumps({"service_result": result, "reports": reports}), flush=True)
     finally:
         # The host rejects the failure marker after QEMU exits. This preserves the

@@ -178,6 +178,14 @@ if failed:
             state, substate, result, exec_code, exec_status, restarts, listener, stage_name = backend[-1]
             suffix += (f'; Hermes: {state}/{substate} result={result} code={exec_code} status={exec_status}'
                        f' restarts={restarts} listener={listener} startup={stage_name}')
+        startup = re.findall(
+            r'(?:^|: )HAOS_BACKEND_STARTUP_DETAIL=lifespan=(unobserved|waiting|complete|failed)'
+            r' s30=(unobserved|cli|server|app|other) s90=(unobserved|cli|server|app|other)'
+            r' s150=(unobserved|cli|server|app|other)\r?$',
+            after_failure, re.M)
+        if startup:
+            lifespan, t30, t90, t150 = startup[-1]
+            suffix += f'; lifespan={lifespan} samples-30/90/150={t30}/{t90}/{t150}'
     raise SystemExit(f'guest assertions failed on boot {stage}; last phase: {phase}{suffix}')
 reports = re.findall(r'HAOS_ACCEPTANCE_JSON=(\{[^\r\n]+\})', serial)
 if not reports:

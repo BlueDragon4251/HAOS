@@ -48,10 +48,11 @@ def test_startup_failure_keeps_backend_journal_capacity_and_listener_separate(mo
         return subprocess.CompletedProcess(args, 0, "fixed metadata", "")
     monkeypatch.setattr(diagnostics.subprocess, "run", run)
     reports = diagnostics.collect()
-    assert len(reports) == 6
+    assert len(reports) == 7
     assert commands[2][-2:] == ["--unit", "haos-hermes.service"]
     assert commands[3][-3:] == ["/", "/var", "/sysroot"]
     assert commands[4][-3:] == ["sport", "=", ":9119"]
+    assert "--invocation=0" in commands[5] and "--output=cat" in commands[5]
     assert "MainPID" in commands[1][-1] and "CPUUsageNSec" in commands[1][-1]
     assert not any("--all" in args or "--processes" in args for args in commands)
 
@@ -90,3 +91,22 @@ def test_backend_summary_is_bounded_and_only_reports_hermes():
         "ExecMainStatus=203 NRestarts=5 Listener=yes Stage=canonical-cli"
     )
     assert "Listener=unknown Stage=unknown" in diagnostics.backend_summary([])
+
+
+def test_startup_detail_projects_lifecycle_and_samples_without_leaking_frames():
+    payload = "\n".join((
+        '  INFO:     Waiting for application startup.',
+        '{"event":"backend.startup-stack","elapsed_seconds":30,"frames":'
+        '[{"module":"hermes/hermes_cli/main.py","function":"_dashboard_prepare_runtime","line":42}]}',
+        '{"event":"backend.startup-stack","elapsed_seconds":90,"frames":'
+        '[{"module":"private-identifier","function":"private-key"}]}',
+        '{"event":"backend.startup-stack","elapsed_seconds":150,"frames":'
+        '[{"module":"hermes/hermes_cli/web_server.py","function":"_lifespan"}]}',
+        'INFO: Application startup complete. appended private text',
+        '{"event":"backend.startup-stack","elapsed_seconds":17,"frames":[]}',
+    ))
+    reports = [{"name": "backend lifecycle", "returncode": 0, "output": "\n".join(reversed(payload.splitlines()))}]
+    assert diagnostics.startup_detail(reports) == "lifespan=waiting s30=cli s90=other s150=app"
+    reports[0]["output"] = "INFO:     Application startup complete.\n" + reports[0]["output"]
+    assert diagnostics.startup_detail(reports) == "lifespan=complete s30=cli s90=other s150=app"
+    assert diagnostics.startup_detail([]) is None
