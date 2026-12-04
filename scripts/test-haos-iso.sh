@@ -157,7 +157,9 @@ if ready_times:
 service_age = re.findall(r'(?:^|: )HAOS_HEALTH_SERVICE_AGE_SECONDS=([0-9]{1,4})\r?$', before_failure, re.M)
 if service_age and int(service_age[-1]) <= 1800:
     print(f'Boot {stage}: health verdict at Hermes service age {int(service_age[-1])}s', flush=True)
-timeline_fields = ('web-import', 'web-import-done', 'gui-registration', 'cli-import', 'canonical-cli',
+timeline_fields = ('web-import', 'web-config', 'web-fastapi', 'web-lifecycle', 'web-helpers',
+                   'web-routers', 'web-register', 'web-plugins', 'web-import-done',
+                   'gui-registration', 'cli-import', 'canonical-cli',
                    'app-enter', 'app-ready', 'post-bind', 'poll', 'deadline', 'verdict', 'http-ready')
 timeline = re.findall(r'(?:^|: )HAOS_STARTUP_TIMELINE=(' +
     r'invocation-unconfirmed|' + ' '.join(label + r'=(?:na|[0-9]{1,4})' for label in timeline_fields) +

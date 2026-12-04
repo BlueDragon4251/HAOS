@@ -275,6 +275,13 @@ def service_invocation():
 
 TIMELINE_MARKERS = {
     "web-import": {"event": "backend.startup", "stage": "web-import"},
+    "web-config": {"event": "backend.startup", "stage": "web-config"},
+    "web-fastapi": {"event": "backend.startup", "stage": "web-fastapi"},
+    "web-lifecycle": {"event": "backend.startup", "stage": "web-lifecycle"},
+    "web-helpers": {"event": "backend.startup", "stage": "web-helpers"},
+    "web-routers": {"event": "backend.startup", "stage": "web-routers"},
+    "web-register": {"event": "backend.startup", "stage": "web-register"},
+    "web-plugins": {"event": "backend.startup", "stage": "web-plugins"},
     "web-import-done": {"event": "backend.startup", "stage": "web-import-done"},
     "gui-registration": {"event": "backend.startup", "stage": "gui-registration"},
     "cli-import": {"event": "backend.startup", "stage": "cli-import"},
@@ -346,8 +353,8 @@ def report_health_timeline(poll_started, deadline, verdict, first_ready):
     markers, groups = {}, {}
     try:
         journal = subprocess.run(["journalctl", "--boot", "--no-pager", "--output=json",
-            "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID,__MONOTONIC_TIMESTAMP", "--lines=24",
-            "--grep=web-import|gui-registration|cli-import|canonical-cli|app-lifespan-(enter|ready)|backend[.]startup-stack"
+            "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID,__MONOTONIC_TIMESTAMP", "--lines=40",
+            "--grep=backend[.]startup|app-lifespan-(enter|ready)|web-(import|config|fastapi|lifecycle|helpers|routers|register|plugins)"
             "|^HERMES_BACKEND_READY port=9119$",
             f"_SYSTEMD_INVOCATION_ID={identity}"], capture_output=True, text=True,
             errors="replace", timeout=5, check=True)
