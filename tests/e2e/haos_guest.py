@@ -274,6 +274,10 @@ def service_invocation():
 
 
 TIMELINE_MARKERS = {
+    "web-import": {"event": "backend.startup", "stage": "web-import"},
+    "gui-registration": {"event": "backend.startup", "stage": "gui-registration"},
+    "cli-import": {"event": "backend.startup", "stage": "cli-import"},
+    "canonical-cli": {"event": "backend.startup", "stage": "canonical-cli"},
     "app-enter": {"event": "backend.startup", "stage": "app-lifespan-enter"},
     "app-ready": {"event": "backend.startup", "stage": "app-lifespan-ready"},
 }
@@ -322,7 +326,8 @@ def report_health_timeline(poll_started, deadline, verdict, first_ready):
     try:
         journal = subprocess.run(["journalctl", "--boot", "--no-pager", "--output=json",
             "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID,__MONOTONIC_TIMESTAMP", "--lines=24",
-            "--grep=app-lifespan-(enter|ready)|^HERMES_BACKEND_READY port=9119$",
+            "--grep=web-import|gui-registration|cli-import|canonical-cli|app-lifespan-(enter|ready)"
+            "|^HERMES_BACKEND_READY port=9119$",
             f"_SYSTEMD_INVOCATION_ID={identity}"], capture_output=True, text=True,
             errors="replace", timeout=5, check=True)
         markers = startup_markers(journal.stdout, invocation, time.monotonic())

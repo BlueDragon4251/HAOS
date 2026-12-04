@@ -668,7 +668,10 @@ def test_health_timeline_matches_invocation_and_filters_untrusted_values(monkeyp
 
     entry = guest.json.dumps(guest.TIMELINE_MARKERS["app-enter"])
     ready = guest.json.dumps(guest.TIMELINE_MARKERS["app-ready"])
-    rows = [journal_row(191, ready, "b" * 32), journal_row(39, entry),
+    early = [journal_row(at, guest.json.dumps(guest.TIMELINE_MARKERS[label]))
+             for at, label in ((41, "web-import"), (95, "gui-registration"),
+                               (99, "cli-import"), (119, "canonical-cli"))]
+    rows = [*early, journal_row(191, ready, "b" * 32), journal_row(39, entry),
             journal_row(235, ready), journal_row(215, ready),
             journal_row(184, entry), journal_row(181, entry),
             journal_row(220, "HERMES_BACKEND_READY port=9119"),
@@ -678,13 +681,16 @@ def test_health_timeline_matches_invocation_and_filters_untrusted_values(monkeyp
         assert args[0] == "journalctl"
         assert args[-1] == "_SYSTEMD_INVOCATION_ID=" + invoke[0]
         assert kwargs["timeout"] == 5
+        grep = next(arg for arg in args if arg.startswith("--grep="))
+        assert all(marker in grep for marker in ("web-import", "gui-registration", "cli-import", "canonical-cli"))
         return SimpleNamespace(stdout="\n".join(rows))
 
     monkeypatch.setattr(guest.subprocess, "run", read)
     guest.report_health_timeline(49.0, 229.0, 230.0, 233.0)
     assert capsys.readouterr().out.splitlines() == [
         "HAOS_HEALTH_SERVICE_AGE_SECONDS=190",
-        "HAOS_STARTUP_TIMELINE=app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193",
+        "HAOS_STARTUP_TIMELINE=web-import=1 gui-registration=55 cli-import=59 canonical-cli=79 "
+        "app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193",
     ]
 
 
@@ -696,10 +702,11 @@ def test_health_timeline_does_not_read_invocation_started_after_poll(monkeypatch
 
 
 def test_public_timeline_renders_only_fixed_bounded_fields(tmp_path):
-    timeline = "app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193"
+    timeline = "web-import=1 gui-registration=na cli-import=59 canonical-cli=79 app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193"
     result = run_host_acceptance_receipt(tmp_path,
         "HAOS_STARTUP_TIMELINE=" + timeline + "\r\n" +
         "HAOS_STARTUP_TIMELINE=" + timeline + " malicious-private-data\r\nHAOS_ACCEPTANCE_FAILED\n")
     assert result.returncode == 1
+    assert "web-import=1s gui-registration=na cli-import=59s canonical-cli=79s" in result.stdout
     assert "app-enter=141s app-ready=175s post-bind=180s poll=9s deadline=189s verdict=190s http-ready=193s" in result.stdout
     assert "private" not in result.stdout + result.stderr
