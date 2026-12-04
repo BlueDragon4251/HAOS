@@ -451,7 +451,7 @@ def test_runtime_readiness_reports_exact_failed_check_without_skipping_any(monke
         calls.append("health")
         return True
 
-    def wait(condition):
+    def wait(condition, seconds=180):
         assert condition()
         if steps[-1] == "runtime-herald-desktop":
             raise TimeoutError("fixture halted")
@@ -466,7 +466,8 @@ def test_runtime_readiness_reports_exact_failed_check_without_skipping_any(monke
     monkeypatch.setattr(guest, "progress", steps.append)
     monkeypatch.setattr(guest, "active", active)
     monkeypatch.setattr(guest, "health", health)
-    monkeypatch.setattr(guest, "report_health_service_age", lambda at: None)
+    monkeypatch.setattr(guest, "service_invocation", lambda: None)
+    monkeypatch.setattr(guest, "report_health_timeline", lambda *args: None)
     monkeypatch.setattr(guest, "wait_for", wait)
     with monkeypatch.context() as child:
         child.setattr(guest.subprocess, "run", pgrep)
@@ -503,7 +504,8 @@ def test_health_outcome_is_fixed(monkeypatch, response, error, category):
 def test_health_failure_reports_last_poll_only(monkeypatch, capsys):
     outcomes = iter(("connection-refused", "http-503", "ready"))
     monkeypatch.setattr(guest.time, "monotonic", lambda: 10)
-    monkeypatch.setattr(guest, "report_health_service_age", lambda at: None)
+    monkeypatch.setattr(guest, "service_invocation", lambda: None)
+    monkeypatch.setattr(guest, "report_health_timeline", lambda *args: None)
     monkeypatch.setattr(guest, "health_outcome", lambda: next(outcomes))
 
     def wait(predicate, seconds=180):
@@ -655,9 +657,49 @@ esac
     assert not (evidence / "baseline-2cpu/acceptance-1.json").exists()
 
 
-def test_health_service_age_reports_only_bounded_numeric_measurement(monkeypatch, capsys):
-    monkeypatch.setattr(guest.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="42300000\n"))
-    guest.report_health_service_age(70.0)
-    assert capsys.readouterr().out == "HAOS_HEALTH_SERVICE_AGE_SECONDS=28\n"
-    guest.report_health_service_age(34.0)
-    assert capsys.readouterr().out == ""
+def test_health_timeline_matches_invocation_and_filters_untrusted_values(monkeypatch, capsys):
+    invoke = ("a" * 32, 40.0)
+    monkeypatch.setattr(guest, "service_invocation", lambda: invoke)
+    monkeypatch.setattr(guest.time, "monotonic", lambda: 234.0)
+
+    def journal_row(at, message, identity=invoke[0]):
+        return guest.json.dumps({"MESSAGE": message, "_SYSTEMD_INVOCATION_ID": identity,
+                                 "__MONOTONIC_TIMESTAMP": str(int(at * 1_000_000))})
+
+    entry = guest.json.dumps(guest.TIMELINE_MARKERS["app-enter"])
+    ready = guest.json.dumps(guest.TIMELINE_MARKERS["app-ready"])
+    rows = [journal_row(191, ready, "b" * 32), journal_row(39, entry),
+            journal_row(235, ready), journal_row(215, ready),
+            journal_row(184, entry), journal_row(181, entry),
+            journal_row(220, "HERMES_BACKEND_READY port=9119"),
+            journal_row(219, "HERMES_BACKEND_READY port=9119 private-or-invalid")]
+
+    def read(args, **kwargs):
+        assert args[0] == "journalctl"
+        assert args[-1] == "_SYSTEMD_INVOCATION_ID=" + invoke[0]
+        assert kwargs["timeout"] == 5
+        return SimpleNamespace(stdout="\n".join(rows))
+
+    monkeypatch.setattr(guest.subprocess, "run", read)
+    guest.report_health_timeline(49.0, 229.0, 230.0, 233.0)
+    assert capsys.readouterr().out.splitlines() == [
+        "HAOS_HEALTH_SERVICE_AGE_SECONDS=190",
+        "HAOS_STARTUP_TIMELINE=app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193",
+    ]
+
+
+def test_health_timeline_does_not_read_invocation_started_after_poll(monkeypatch, capsys):
+    monkeypatch.setattr(guest, "service_invocation", lambda: ("b" * 32, 49.1))
+    monkeypatch.setattr(guest.subprocess, "run", lambda *a, **k: pytest.fail("unexpected journal read"))
+    guest.report_health_timeline(49.0, 229.0, 230.0, None)
+    assert capsys.readouterr().out == "HAOS_STARTUP_TIMELINE=invocation-unconfirmed\n"
+
+
+def test_public_timeline_renders_only_fixed_bounded_fields(tmp_path):
+    timeline = "app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193"
+    result = run_host_acceptance_receipt(tmp_path,
+        "HAOS_STARTUP_TIMELINE=" + timeline + "\r\n" +
+        "HAOS_STARTUP_TIMELINE=" + timeline + " malicious-private-data\r\nHAOS_ACCEPTANCE_FAILED\n")
+    assert result.returncode == 1
+    assert "app-enter=141s app-ready=175s post-bind=180s poll=9s deadline=189s verdict=190s http-ready=193s" in result.stdout
+    assert "private" not in result.stdout + result.stderr

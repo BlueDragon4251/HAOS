@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import pwd
+import re
 import pty
 import secrets
 import select
@@ -247,32 +248,99 @@ def observe_late_health():
     start = time.monotonic()
     stop = start + 60
     last = "unreported"
-    # Leave room for the same probe's ordinary five-second socket timeout.
     while stop - time.monotonic() >= 5:
         last = health_outcome()
         if last == "ready":
             break
         time.sleep(2)
-    elapsed = round(time.monotonic() - start)
-    print(f"HAOS_LATE_HEALTH={last} elapsed_seconds={elapsed}", flush=True)
+    observed = time.monotonic()
+    print(f"HAOS_LATE_HEALTH={last} elapsed_seconds={round(observed - start)}", flush=True)
+    return observed if last == "ready" else None
 
 
-def report_health_service_age(observed_at):
-    # This measurement never decides readiness. The unit property is a
-    # monotonic timestamp from the same guest clock, in microseconds.
+def service_invocation():
     try:
         result = subprocess.run(["systemctl", "show", "haos-hermes.service",
-            "--property=ExecMainStartTimestampMonotonic", "--value"],
+            "--property=InvocationID,ExecMainStartTimestampMonotonic"],
             capture_output=True, text=True, timeout=3, check=True)
-        started = int(result.stdout.strip()) / 1_000_000
+        fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        identity = fields.get("InvocationID", "")
+        started = int(fields.get("ExecMainStartTimestampMonotonic", "0")) / 1_000_000
+        if re.fullmatch(r"[a-f0-9]{32}", identity) and int(identity, 16) and started > 0:
+            return identity, started
     except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+TIMELINE_MARKERS = {
+    "app-enter": {"event": "backend.startup", "stage": "app-lifespan-enter"},
+    "app-ready": {"event": "backend.startup", "stage": "app-lifespan-ready"},
+}
+
+
+def startup_markers(journal, invocation, captured):
+    identity, started = invocation
+    markers = {}
+    for raw in journal.splitlines():
+        if not raw or len(raw) > 4096:
+            continue
+        try:
+            row = json.loads(raw)
+            if not isinstance(row, dict) or row.get("_SYSTEMD_INVOCATION_ID") != identity:
+                continue
+            stamp = row.get("__MONOTONIC_TIMESTAMP")
+            if not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{1,18}", stamp):
+                continue
+            at = int(stamp) / 1_000_000
+            if not started <= at <= min(started + 1800, captured):
+                continue
+            message = row.get("MESSAGE")
+            if not isinstance(message, str):
+                continue
+            if message == "HERMES_BACKEND_READY port=9119":
+                label = "post-bind"
+            else:
+                event = json.loads(message)
+                label = next((name for name, marker in TIMELINE_MARKERS.items() if event == marker), None)
+            if label:
+                markers[label] = min(at, markers.get(label, at))
+        except (ValueError, RecursionError):
+            continue
+    return markers
+
+
+def report_health_timeline(poll_started, deadline, verdict, first_ready):
+    # Sample after the verdict and any late probe so instrumentation cannot
+    # move either deadline. A newer invocation cannot have covered the poll.
+    invocation = service_invocation()
+    if invocation is None or invocation[1] > poll_started:
+        print("HAOS_STARTUP_TIMELINE=invocation-unconfirmed", flush=True)
         return
-    if 0 < started <= observed_at <= started + 1800:
-        print(f"HAOS_HEALTH_SERVICE_AGE_SECONDS={round(observed_at - started)}", flush=True)
+    identity, started = invocation
+    markers = {}
+    try:
+        journal = subprocess.run(["journalctl", "--boot", "--no-pager", "--output=json",
+            "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID,__MONOTONIC_TIMESTAMP", "--lines=24",
+            "--grep=app-lifespan-(enter|ready)|^HERMES_BACKEND_READY port=9119$",
+            f"_SYSTEMD_INVOCATION_ID={identity}"], capture_output=True, text=True,
+            errors="replace", timeout=5, check=True)
+        markers = startup_markers(journal.stdout, invocation, time.monotonic())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    def age(at):
+        return str(round(at - started)) if at is not None and 0 <= at - started <= 1800 else "na"
+    verdict_age = age(verdict)
+    if verdict_age != "na":
+        print(f"HAOS_HEALTH_SERVICE_AGE_SECONDS={verdict_age}", flush=True)
+    fields = (*((label, markers.get(label)) for label in (*TIMELINE_MARKERS, "post-bind")),
+              ("poll", poll_started), ("deadline", deadline), ("verdict", verdict), ("http-ready", first_ready))
+    print("HAOS_STARTUP_TIMELINE=" + " ".join(f"{label}={age(at)}" for label, at in fields), flush=True)
 
 
 def wait_for_health():
     started = time.monotonic()
+    seconds = 180
     last = "unreported"
 
     def ready():
@@ -281,16 +349,16 @@ def wait_for_health():
         return last == "ready"
 
     try:
-        wait_for(ready)
+        wait_for(ready, seconds=seconds)
     except TimeoutError:
-        print(f"HAOS_HEALTH_OUTCOME={last}", flush=True)
         observed_at = time.monotonic()
-        observe_late_health()
-        report_health_service_age(observed_at)
+        print(f"HAOS_HEALTH_OUTCOME={last}", flush=True)
+        late = observe_late_health()
+        report_health_timeline(started, started + seconds, observed_at, late)
         raise
     observed_at = time.monotonic()
     print(f"HAOS_HEALTH_READY_SECONDS={round(observed_at - started)}", flush=True)
-    report_health_service_age(observed_at)
+    report_health_timeline(started, started + seconds, observed_at, observed_at)
 
 
 def active(unit):
