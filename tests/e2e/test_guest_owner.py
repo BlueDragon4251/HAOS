@@ -500,7 +500,8 @@ def test_health_outcome_is_fixed(monkeypatch, response, error, category):
 
 
 def test_health_failure_reports_last_poll_only(monkeypatch, capsys):
-    outcomes = iter(("connection-refused", "http-503"))
+    outcomes = iter(("connection-refused", "http-503", "ready"))
+    monkeypatch.setattr(guest.time, "monotonic", lambda: 10)
     monkeypatch.setattr(guest, "health_outcome", lambda: next(outcomes))
 
     def wait(predicate, seconds=180):
@@ -512,7 +513,8 @@ def test_health_failure_reports_last_poll_only(monkeypatch, capsys):
     monkeypatch.setattr(guest, "wait_for", wait)
     with pytest.raises(TimeoutError):
         guest.wait_for_health()
-    assert capsys.readouterr().out == "HAOS_HEALTH_OUTCOME=http-503\n"
+    assert capsys.readouterr().out.splitlines() == [
+        "HAOS_HEALTH_OUTCOME=http-503", "HAOS_LATE_HEALTH=ready elapsed_seconds=0"]
 
 
 def test_public_backend_diagnostic_drops_unrecognized_data(tmp_path):
@@ -541,3 +543,29 @@ def test_public_startup_detail_uses_only_fixed_categories(tmp_path):
     assert result.returncode == 1
     assert result.stderr == ("guest assertions failed on boot 1; last phase: runtime-health; "
                              "lifespan=waiting samples-30/90/150=cli/server/app\n")
+
+
+def test_late_health_measurement_is_bounded(monkeypatch, capsys):
+    elapsed = 0
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    monkeypatch.setattr(guest.time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(guest.time, "sleep", sleep)
+    monkeypatch.setattr(guest, "health_outcome", lambda: "connection-refused")
+    guest.observe_late_health()
+    assert capsys.readouterr().out == "HAOS_LATE_HEALTH=connection-refused elapsed_seconds=56\n"
+
+
+def test_public_late_health_never_turns_a_failed_boot_green(tmp_path):
+    result = run_host_acceptance_receipt(tmp_path,
+        'HAOS_ACCEPTANCE_PROGRESS={"phase":"runtime-health","elapsed_seconds":12}\n'
+        'HAOS_HEALTH_OUTCOME=connection-refused\n'
+        'python[3]: HAOS_LATE_HEALTH=ready elapsed_seconds=4\r\n'
+        'HAOS_LATE_HEALTH=ready elapsed_seconds=9 private-tail\n'
+        'HAOS_ACCEPTANCE_FAILED\n')
+    assert result.returncode == 1
+    assert result.stderr == ("guest assertions failed on boot 1; last phase: runtime-health; "
+                             "health: connection-refused; late health: ready, 4s after timeout\n")

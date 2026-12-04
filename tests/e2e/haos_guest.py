@@ -242,6 +242,21 @@ def health_outcome():
         return "transport-error"
 
 
+def observe_late_health():
+    # Diagnostic only: this does not extend or retry the acceptance verdict.
+    start = time.monotonic()
+    stop = start + 60
+    last = "unreported"
+    # Leave room for the same probe's ordinary five-second socket timeout.
+    while stop - time.monotonic() >= 5:
+        last = health_outcome()
+        if last == "ready":
+            break
+        time.sleep(2)
+    elapsed = round(time.monotonic() - start)
+    print(f"HAOS_LATE_HEALTH={last} elapsed_seconds={elapsed}", flush=True)
+
+
 def wait_for_health():
     last = "unreported"
 
@@ -254,6 +269,7 @@ def wait_for_health():
         wait_for(ready)
     except TimeoutError:
         print(f"HAOS_HEALTH_OUTCOME={last}", flush=True)
+        observe_late_health()
         raise
 
 

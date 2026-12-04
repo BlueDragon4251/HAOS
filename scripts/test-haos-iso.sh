@@ -165,6 +165,13 @@ if failed:
         outcomes = re.findall(r'(?:^|: )HAOS_HEALTH_OUTCOME=(connection-refused|timeout|http-[1-5][0-9]{2}|http-error|invalid-json|not-ready|transport-error|unreported)\r?$', before_failure, re.M)
         if outcomes:
             suffix += f'; health: {outcomes[-1]}'
+        late = re.findall(
+            r'(?:^|: )HAOS_LATE_HEALTH=(ready|connection-refused|timeout|http-[1-5][0-9]{2}'
+            r'|http-error|invalid-json|not-ready|transport-error|unreported) elapsed_seconds=([0-9]{1,3})\r?$',
+            before_failure, re.M)
+        if late:
+            late_health, elapsed = late[-1]
+            suffix += f'; late health: {late_health}, {int(elapsed)}s after timeout'
         # Accept the compact diagnostic only after the failure marker. Never
         # print the adjacent, unbounded raw diagnostic JSON.
         backend = re.findall(
