@@ -30,7 +30,7 @@ class StartupDiagnosis:
         self.thread=threading.Thread(target=self.watch,name='haos-startup-diagnosis',daemon=True)
 
     def mark(self,stage):
-        if stage not in {'web-import','gui-registration','cli-import','canonical-cli','returned','app-lifespan-enter','app-lifespan-ready'}:
+        if stage not in {'web-import','web-import-done','gui-registration','cli-import','canonical-cli','returned','app-lifespan-enter','app-lifespan-ready'}:
             raise ValueError('fixed startup phase required')
         print(json.dumps({'event':'backend.startup','stage':stage}),flush=True)
 

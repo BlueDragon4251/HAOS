@@ -157,7 +157,7 @@ if ready_times:
 service_age = re.findall(r'(?:^|: )HAOS_HEALTH_SERVICE_AGE_SECONDS=([0-9]{1,4})\r?$', before_failure, re.M)
 if service_age and int(service_age[-1]) <= 1800:
     print(f'Boot {stage}: health verdict at Hermes service age {int(service_age[-1])}s', flush=True)
-timeline_fields = ('web-import', 'gui-registration', 'cli-import', 'canonical-cli',
+timeline_fields = ('web-import', 'web-import-done', 'gui-registration', 'cli-import', 'canonical-cli',
                    'app-enter', 'app-ready', 'post-bind', 'poll', 'deadline', 'verdict', 'http-ready')
 timeline = re.findall(r'(?:^|: )HAOS_STARTUP_TIMELINE=(' +
     r'invocation-unconfirmed|' + ' '.join(label + r'=(?:na|[0-9]{1,4})' for label in timeline_fields) +
@@ -172,6 +172,10 @@ if timeline:
             metric = ' '.join(label + '=' + ('na' if age == 'na' else str(int(age)) + 's')
                               for label, age in zip(timeline_fields, ages))
             print(f'Boot {stage}: Hermes startup timeline (service age): {metric}', flush=True)
+group = r'(na|other|fastapi|starlette|pydantic|httpx|openai|anthropic|cryptography|mcp|uvicorn|hermes-web|haos-gui)'
+groups = re.findall(r'(?:^|: )HAOS_STARTUP_GROUPS=s30=' + group + ' s90=' + group + ' s150=' + group + r'\r?$', before_failure, re.M)
+if groups:
+    print(f'Boot {stage}: Hermes startup sample groups (30/90/150s): ' + '/'.join(groups[-1]), flush=True)
 if failed:
     setup_codes = {
         'HAOS-SETUP-FAILED', 'HAOS-PROFILE-WRITE', 'HAOS-PROFILE-NAME', 'HAOS-PROFILE-ROOT',

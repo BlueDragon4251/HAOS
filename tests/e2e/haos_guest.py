@@ -275,6 +275,7 @@ def service_invocation():
 
 TIMELINE_MARKERS = {
     "web-import": {"event": "backend.startup", "stage": "web-import"},
+    "web-import-done": {"event": "backend.startup", "stage": "web-import-done"},
     "gui-registration": {"event": "backend.startup", "stage": "gui-registration"},
     "cli-import": {"event": "backend.startup", "stage": "cli-import"},
     "canonical-cli": {"event": "backend.startup", "stage": "canonical-cli"},
@@ -286,6 +287,9 @@ TIMELINE_MARKERS = {
 def startup_markers(journal, invocation, captured):
     identity, started = invocation
     markers = {}
+    groups = {}
+    allowed_dependencies = ("fastapi", "starlette", "pydantic", "httpx", "openai",
+                            "anthropic", "cryptography", "mcp", "uvicorn")
     for raw in journal.splitlines():
         if not raw or len(raw) > 4096:
             continue
@@ -307,11 +311,28 @@ def startup_markers(journal, invocation, captured):
             else:
                 event = json.loads(message)
                 label = next((name for name, marker in TIMELINE_MARKERS.items() if event == marker), None)
+                if isinstance(event, dict) and event.get("event") == "backend.startup-stack":
+                    sample, frames = event.get("elapsed_seconds"), event.get("frames")
+                    if type(sample) is int and sample in (30, 90, 150) and isinstance(frames, list) and len(frames) <= 12:
+                        group = "other"
+                        for frame in frames:
+                            path = frame.get("module") if isinstance(frame, dict) else None
+                            if not isinstance(path, str):
+                                continue
+                            dependency = re.fullmatch(r"hermes/[.]venv/lib/python3[.]11/site-packages/([a-z0-9_]+)/[^\s]+", path)
+                            if dependency and dependency[1] in allowed_dependencies:
+                                group = dependency[1]
+                                break
+                            if path == "hermes/hermes_cli/web_server.py":
+                                group = "hermes-web"
+                            if path == "gui_tool.py" and group == "other":
+                                group = "haos-gui"
+                        groups.setdefault(sample, group)
             if label:
                 markers[label] = min(at, markers.get(label, at))
         except (ValueError, RecursionError):
             continue
-    return markers
+    return markers, groups
 
 
 def report_health_timeline(poll_started, deadline, verdict, first_ready):
@@ -322,15 +343,15 @@ def report_health_timeline(poll_started, deadline, verdict, first_ready):
         print("HAOS_STARTUP_TIMELINE=invocation-unconfirmed", flush=True)
         return
     identity, started = invocation
-    markers = {}
+    markers, groups = {}, {}
     try:
         journal = subprocess.run(["journalctl", "--boot", "--no-pager", "--output=json",
             "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID,__MONOTONIC_TIMESTAMP", "--lines=24",
-            "--grep=web-import|gui-registration|cli-import|canonical-cli|app-lifespan-(enter|ready)"
+            "--grep=web-import|gui-registration|cli-import|canonical-cli|app-lifespan-(enter|ready)|backend[.]startup-stack"
             "|^HERMES_BACKEND_READY port=9119$",
             f"_SYSTEMD_INVOCATION_ID={identity}"], capture_output=True, text=True,
             errors="replace", timeout=5, check=True)
-        markers = startup_markers(journal.stdout, invocation, time.monotonic())
+        markers, groups = startup_markers(journal.stdout, invocation, time.monotonic())
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     def age(at):
@@ -341,6 +362,8 @@ def report_health_timeline(poll_started, deadline, verdict, first_ready):
     fields = (*((label, markers.get(label)) for label in (*TIMELINE_MARKERS, "post-bind")),
               ("poll", poll_started), ("deadline", deadline), ("verdict", verdict), ("http-ready", first_ready))
     print("HAOS_STARTUP_TIMELINE=" + " ".join(f"{label}={age(at)}" for label, at in fields), flush=True)
+    if groups:
+        print("HAOS_STARTUP_GROUPS=" + " ".join(f"s{key}={groups.get(key, 'na')}" for key in (30, 90, 150)), flush=True)
 
 
 def wait_for_health():

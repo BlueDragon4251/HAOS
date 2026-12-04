@@ -28,6 +28,7 @@ def run(backend, observer, *, port=9119, isolated=False):
 def canonical_run(backend,observer,port,isolated,diagnosis):
     diagnosis.mark('web-import')
     from hermes_cli.web_server import app
+    diagnosis.mark('web-import-done')
     # HAOS supplies a scoped tool through the public registry; upstream is unmodified.
     if __package__:
         from .gui_tool import register

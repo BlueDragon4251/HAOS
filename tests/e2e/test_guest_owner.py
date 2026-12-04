@@ -669,9 +669,12 @@ def test_health_timeline_matches_invocation_and_filters_untrusted_values(monkeyp
     entry = guest.json.dumps(guest.TIMELINE_MARKERS["app-enter"])
     ready = guest.json.dumps(guest.TIMELINE_MARKERS["app-ready"])
     early = [journal_row(at, guest.json.dumps(guest.TIMELINE_MARKERS[label]))
-             for at, label in ((41, "web-import"), (95, "gui-registration"),
+             for at, label in ((41, "web-import"), (92, "web-import-done"), (95, "gui-registration"),
                                (99, "cli-import"), (119, "canonical-cli"))]
-    rows = [*early, journal_row(191, ready, "b" * 32), journal_row(39, entry),
+    sample = guest.json.dumps({"event": "backend.startup-stack", "elapsed_seconds": 30,
+        "frames": [{"module": "hermes/.venv/lib/python3.11/site-packages/pydantic/main.py"},
+                   {"module": "hermes/hermes_cli/web_server.py"}]})
+    rows = [*early, journal_row(70, sample), journal_row(191, ready, "b" * 32), journal_row(39, entry),
             journal_row(235, ready), journal_row(215, ready),
             journal_row(184, entry), journal_row(181, entry),
             journal_row(220, "HERMES_BACKEND_READY port=9119"),
@@ -689,8 +692,9 @@ def test_health_timeline_matches_invocation_and_filters_untrusted_values(monkeyp
     guest.report_health_timeline(49.0, 229.0, 230.0, 233.0)
     assert capsys.readouterr().out.splitlines() == [
         "HAOS_HEALTH_SERVICE_AGE_SECONDS=190",
-        "HAOS_STARTUP_TIMELINE=web-import=1 gui-registration=55 cli-import=59 canonical-cli=79 "
+        "HAOS_STARTUP_TIMELINE=web-import=1 web-import-done=52 gui-registration=55 cli-import=59 canonical-cli=79 "
         "app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193",
+        "HAOS_STARTUP_GROUPS=s30=pydantic s90=na s150=na",
     ]
 
 
@@ -702,11 +706,13 @@ def test_health_timeline_does_not_read_invocation_started_after_poll(monkeypatch
 
 
 def test_public_timeline_renders_only_fixed_bounded_fields(tmp_path):
-    timeline = "web-import=1 gui-registration=na cli-import=59 canonical-cli=79 app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193"
+    timeline = "web-import=1 web-import-done=52 gui-registration=na cli-import=59 canonical-cli=79 app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193"
     result = run_host_acceptance_receipt(tmp_path,
         "HAOS_STARTUP_TIMELINE=" + timeline + "\r\n" +
-        "HAOS_STARTUP_TIMELINE=" + timeline + " malicious-private-data\r\nHAOS_ACCEPTANCE_FAILED\n")
+        "HAOS_STARTUP_TIMELINE=" + timeline + " malicious-private-data\r\nHAOS_STARTUP_GROUPS=s30=pydantic s90=na s150=other\r\n"
+        "HAOS_STARTUP_GROUPS=s30=private s90=na s150=other\r\nHAOS_ACCEPTANCE_FAILED\n")
     assert result.returncode == 1
-    assert "web-import=1s gui-registration=na cli-import=59s canonical-cli=79s" in result.stdout
+    assert "web-import=1s web-import-done=52s gui-registration=na cli-import=59s canonical-cli=79s" in result.stdout
     assert "app-enter=141s app-ready=175s post-bind=180s poll=9s deadline=189s verdict=190s http-ready=193s" in result.stdout
+    assert "Hermes startup sample groups (30/90/150s): pydantic/na/other" in result.stdout
     assert "private" not in result.stdout + result.stderr
