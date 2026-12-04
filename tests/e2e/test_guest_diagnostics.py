@@ -110,3 +110,10 @@ def test_startup_detail_projects_lifecycle_and_samples_without_leaking_frames():
     reports[0]["output"] = "INFO:     Application startup complete.\n" + reports[0]["output"]
     assert diagnostics.startup_detail(reports) == "lifespan=complete s30=cli s90=other s150=app"
     assert diagnostics.startup_detail([]) is None
+
+
+def test_lifespan_probe_does_not_depend_on_uvicorn_info_logging():
+    reports = [{"name": "backend lifecycle", "returncode": 0, "output":
+        '{"event":"backend.startup","stage":"app-lifespan-ready"}\n'
+        '{"event":"backend.startup","stage":"app-lifespan-enter"}\n'}]
+    assert diagnostics.startup_detail(reports) == "lifespan=complete s30=unobserved s90=unobserved s150=unobserved"

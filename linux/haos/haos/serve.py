@@ -38,6 +38,8 @@ def canonical_run(backend,observer,port,isolated,diagnosis):
     scoped = os.environ.get("HAOS_MODEL_TOKEN", "")
     app.add_middleware(DashboardAccess, backend_token=backend, observer_token=observer,
                        redact_tokens=[scoped] if scoped else [])
+    # Diagnostic branch only: instrument ASGI signals without changing log level.
+    diagnosis.record_lifespan(app)
     diagnosis.mark('cli-import')
     from hermes_cli.main import main as hermes_main
     sys.argv = ["hermes", "serve", "--host", "127.0.0.1", "--port", str(port), "--no-open"]

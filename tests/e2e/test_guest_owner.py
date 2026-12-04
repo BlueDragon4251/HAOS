@@ -466,6 +466,7 @@ def test_runtime_readiness_reports_exact_failed_check_without_skipping_any(monke
     monkeypatch.setattr(guest, "progress", steps.append)
     monkeypatch.setattr(guest, "active", active)
     monkeypatch.setattr(guest, "health", health)
+    monkeypatch.setattr(guest, "report_health_service_age", lambda at: None)
     monkeypatch.setattr(guest, "wait_for", wait)
     with monkeypatch.context() as child:
         child.setattr(guest.subprocess, "run", pgrep)
@@ -502,6 +503,7 @@ def test_health_outcome_is_fixed(monkeypatch, response, error, category):
 def test_health_failure_reports_last_poll_only(monkeypatch, capsys):
     outcomes = iter(("connection-refused", "http-503", "ready"))
     monkeypatch.setattr(guest.time, "monotonic", lambda: 10)
+    monkeypatch.setattr(guest, "report_health_service_age", lambda at: None)
     monkeypatch.setattr(guest, "health_outcome", lambda: next(outcomes))
 
     def wait(predicate, seconds=180):
@@ -569,3 +571,93 @@ def test_public_late_health_never_turns_a_failed_boot_green(tmp_path):
     assert result.returncode == 1
     assert result.stderr == ("guest assertions failed on boot 1; last phase: runtime-health; "
                              "health: connection-refused; late health: ready, 4s after timeout\n")
+
+
+def test_startup_comparison_runs_all_fresh_scenarios_after_a_failed_baseline(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    scripts = tmp_path / "bin"
+    scripts.mkdir()
+    harness = Path(__file__).resolve().parents[2] / "scripts/test-haos-iso.sh"
+    evidence = tmp_path / "evidence"
+    iso = tmp_path / "fake.iso"
+    iso.touch()
+
+    def stub(name, body):
+        file = scripts / name
+        file.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body)
+        file.chmod(0o755)
+
+    stub("7z", r'''
+mkdir -p iso
+touch iso/vmlinuz iso/initrd.img iso/haos.ks
+echo 'inst.ks=cdrom:/haos.ks' > iso/grub.cfg
+''')
+    stub("blkid", "echo HAOS_INSTALLER\n")
+    stub("cp", '''
+if [[ "$1" == /usr/share/OVMF/OVMF_VARS_4M.fd ]]; then
+  printf pristine > "$2"
+else
+  exec "$REAL_CP" "$@"
+fi
+''')
+    stub("qemu-img", '''
+if [[ "$#" == 5 ]]; then
+  touch "$4"
+else
+  [[ ! -e "$8" ]]
+  [[ "$(cat "$7")" == installed ]]
+  printf overlay > "$8"
+fi
+''')
+    stub("mkfs.ext4", '[[ -f "${@: -1}" ]]\n')
+    stub("python3", r'''
+case "$1" in
+  -m) exec true ;;
+  */haos-qemu-runtime.py)
+    log="$6"
+    case "$log" in
+      */install.log)
+        echo installed > system.qcow2
+        echo 'Power down' > "$log"
+        ;;
+      */baseline-2cpu/*)
+        test "$(cat vars.fd)" = pristine
+        test "$(cat system.qcow2)" = overlay
+        echo mutated > vars.fd
+        echo HAOS_ACCEPTANCE_FAILED > "$log"
+        ;;
+      */contrast-4cpu/*|*/repeat-2cpu/*)
+        test "$(cat vars.fd)" = pristine
+        test "$(cat system.qcow2)" = overlay
+        echo mutated > vars.fd
+        echo 'HAOS_ACCEPTANCE_JSON={"stage":1}' > "$log"
+        ;;
+    esac
+    ;;
+  *) exec "$REAL_PYTHON" "$@" ;;
+esac
+''')
+    env = dict(os.environ, PATH=f"{scripts}:{os.environ['PATH']}",
+               REAL_PYTHON=sys.executable, REAL_CP=shutil.which("cp"),
+               TMPDIR=str(tmp_path))
+    result = subprocess.run(["bash", str(harness), str(iso), str(evidence),
+                             str(harness.parents[1] / "tests/e2e/haos_guest.py"),
+                             "--compare-startup"], env=env, text=True, capture_output=True, timeout=30)
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert "baseline-2cpu exit=1" in result.stdout
+    assert "contrast-4cpu exit=0" in result.stdout
+    assert "repeat-2cpu exit=0" in result.stdout
+    assert (evidence / "contrast-4cpu/acceptance-1.json").is_file()
+    assert not (evidence / "baseline-2cpu/acceptance-1.json").exists()
+
+
+def test_health_service_age_reports_only_bounded_numeric_measurement(monkeypatch, capsys):
+    monkeypatch.setattr(guest.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="42300000\n"))
+    guest.report_health_service_age(70.0)
+    assert capsys.readouterr().out == "HAOS_HEALTH_SERVICE_AGE_SECONDS=28\n"
+    guest.report_health_service_age(34.0)
+    assert capsys.readouterr().out == ""

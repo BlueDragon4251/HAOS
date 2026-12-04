@@ -257,7 +257,22 @@ def observe_late_health():
     print(f"HAOS_LATE_HEALTH={last} elapsed_seconds={elapsed}", flush=True)
 
 
+def report_health_service_age(observed_at):
+    # This measurement never decides readiness. The unit property is a
+    # monotonic timestamp from the same guest clock, in microseconds.
+    try:
+        result = subprocess.run(["systemctl", "show", "haos-hermes.service",
+            "--property=ExecMainStartTimestampMonotonic", "--value"],
+            capture_output=True, text=True, timeout=3, check=True)
+        started = int(result.stdout.strip()) / 1_000_000
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return
+    if 0 < started <= observed_at <= started + 1800:
+        print(f"HAOS_HEALTH_SERVICE_AGE_SECONDS={round(observed_at - started)}", flush=True)
+
+
 def wait_for_health():
+    started = time.monotonic()
     last = "unreported"
 
     def ready():
@@ -269,8 +284,13 @@ def wait_for_health():
         wait_for(ready)
     except TimeoutError:
         print(f"HAOS_HEALTH_OUTCOME={last}", flush=True)
+        observed_at = time.monotonic()
         observe_late_health()
+        report_health_service_age(observed_at)
         raise
+    observed_at = time.monotonic()
+    print(f"HAOS_HEALTH_READY_SECONDS={round(observed_at - started)}", flush=True)
+    report_health_service_age(observed_at)
 
 
 def active(unit):

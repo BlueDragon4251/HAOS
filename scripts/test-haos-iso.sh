@@ -5,6 +5,8 @@ HAOS_TEST_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HAOS_TEST_ISO="$(realpath "${1:?usage: test-haos-iso.sh <development.iso> <evidence-directory>}")"
 HAOS_TEST_EVIDENCE="$(realpath -m "${2:?an evidence directory is required}")"
 HAOS_TEST_GUEST_PROBE="$(realpath "${3:-$HAOS_TEST_REPO/tests/e2e/haos_guest.py}")"
+HAOS_TEST_MODE="${4:-}"
+[[ -z "$HAOS_TEST_MODE" || "$HAOS_TEST_MODE" == "--compare-startup" ]] || { echo "Unknown test mode" >&2; exit 1; }
 [[ -f "$HAOS_TEST_ISO" && ! -b "$HAOS_TEST_ISO" ]] || { echo "ISO must be a regular file" >&2; exit 1; }
 [[ -f "$HAOS_TEST_GUEST_PROBE" && ! -b "$HAOS_TEST_GUEST_PROBE" ]] || { echo "Guest probe must be a regular file" >&2; exit 1; }
 mkdir -p "$HAOS_TEST_EVIDENCE"
@@ -72,14 +74,17 @@ KS
 cp ks.cfg "$HAOS_TEST_EVIDENCE/kickstart.cfg"
 cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
 qemu-img create -f qcow2 system.qcow2 40G
-HAOS_TEST_QEMU=( -smp 2 -m 6144 -machine q35
+configure_vm() {
+HAOS_TEST_QEMU=( -smp "$1" -m 6144 -machine q35
   -smbios type=1,manufacturer=HAOS-CI,product=haos-acceptance
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
-  -drive if=pflash,format=raw,file=vars.fd
-  -drive file=system.qcow2,format=qcow2,if=none,id=system
+  -drive if=pflash,format=raw,file="$2"
+  -drive file="$3",format=qcow2,if=none,id=system
   -device virtio-blk-pci,drive=system,serial=HAOS-CI-SYSTEM,bootindex=1
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0
   -display none -device virtio-vga -no-reboot)
+}
+configure_vm 2 vars.fd system.qcow2
 python3 -m http.server 8000 >"$HAOS_TEST_EVIDENCE/http.log" 2>&1 &
 HAOS_TEST_HTTP_PID=$!
 HAOS_TEST_LABEL="$(blkid -o value -s LABEL "$HAOS_TEST_ISO")"
@@ -93,6 +98,7 @@ run_vm install 7200 "$HAOS_TEST_EVIDENCE/install.log" -drive "file=$HAOS_TEST_IS
   -kernel iso/vmlinuz -initrd iso/initrd.img \
   -append "inst.stage2=hd:LABEL=$HAOS_TEST_LABEL inst.ks=http://10.0.2.2:8000/ks.cfg inst.text console=ttyS0,115200"
 rg -qi 'reboot: Power down|Power down' "$HAOS_TEST_EVIDENCE/install.log"
+run_installed() {
 # The installer never sees the data disks. Each filesystem is created in a fresh regular file.
 for disk in a b c; do
   truncate -s 256M "data-$disk.raw"
@@ -101,7 +107,7 @@ done
 mkfs.ext4 -F -U 42514251-0000-4000-8000-000000000001 data-a.raw >/dev/null
 mkfs.ext4 -F -U 42514251-0000-4000-8000-000000000002 data-b.raw >/dev/null
 mkfs.ext4 -F -U 42514251-0000-4000-8000-000000000003 data-c.raw >/dev/null
-for stage in 1 2; do
+for stage in "$@"; do
   # The removable fixture exists on boot 1 and is physically absent from boot
   # 2's VM topology. Never detach a live host device or discard its backing file.
   HAOS_TEST_REMOVABLE=()
@@ -145,6 +151,12 @@ for line in before_failure.splitlines():
         label = event['phase']
         if isinstance(label, str) and label in phases:
             phase = label
+ready_times = re.findall(r'(?:^|: )HAOS_HEALTH_READY_SECONDS=([0-9]{1,3})\r?$', before_failure, re.M)
+if ready_times:
+    print(f'Boot {stage}: valid backend health after {int(ready_times[-1])}s of polling', flush=True)
+service_age = re.findall(r'(?:^|: )HAOS_HEALTH_SERVICE_AGE_SECONDS=([0-9]{1,4})\r?$', before_failure, re.M)
+if service_age and int(service_age[-1]) <= 1800:
+    print(f'Boot {stage}: health verdict at Hermes service age {int(service_age[-1])}s', flush=True)
 if failed:
     setup_codes = {
         'HAOS-SETUP-FAILED', 'HAOS-PROFILE-WRITE', 'HAOS-PROFILE-NAME', 'HAOS-PROFILE-ROOT',
@@ -202,3 +214,46 @@ assert report['stage'] == stage
 (output / f'acceptance-{stage}.json').write_text(json.dumps(report, indent=2) + '\n')
 PY
 done
+}
+
+if [[ "$HAOS_TEST_MODE" != "--compare-startup" ]]; then
+  run_installed 1 2
+  exit
+fi
+
+# All experiments start with the pristine installed state, not a VM which
+# already finished setup. QEMU opens the backing file read-only. Each
+# scenario owns its firmware variables and all three fixture disks as well.
+chmod a-w system.qcow2 vars.fd
+compare_boot() {
+  local scenario="$1" cores="$2" status
+  shift 2
+  echo "STARTUP COMPARISON: $scenario ($cores vCPU)"
+  # Do not place this subshell in a conditional: that disables its errexit.
+  set +e
+  (
+    set -e
+    trap - EXIT
+    mkdir "$scenario" "$HAOS_TEST_EVIDENCE/$scenario"
+    HAOS_TEST_EVIDENCE="$HAOS_TEST_EVIDENCE/$scenario"
+    cd "$scenario"
+    cp --no-preserve=mode ../vars.fd vars.fd
+    chmod u+w vars.fd
+    qemu-img create -f qcow2 -F qcow2 -b "$HAOS_TEST_TEMP/system.qcow2" system.qcow2
+    configure_vm "$cores" vars.fd system.qcow2
+    run_installed "$@"
+  )
+  status=$?
+  set -e
+  echo "STARTUP COMPARISON: $scenario exit=$status"
+  if [[ "$status" != 0 ]]; then
+    comparison_failed=1
+  fi
+}
+comparison_failed=0
+# A/B/A reduces, but does not eliminate, the effect of host caches and load.
+# Only the first scenario is the full two-boot acceptance.
+compare_boot baseline-2cpu 2 1 2
+compare_boot contrast-4cpu 4 1
+compare_boot repeat-2cpu 2 1
+exit "$comparison_failed"

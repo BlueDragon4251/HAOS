@@ -35,7 +35,7 @@ def collect():
         ("backend listener", ["ss", "--listening", "--tcp", "--numeric", "sport", "=", ":9119"]),
         ("backend lifecycle", ["journalctl", "--boot", "--no-pager", "--output=cat", "--lines=24", "--reverse",
             "--unit=haos-hermes.service", "--invocation=0",
-            "--grep=backend[.]startup-stack|Waiting for application startup[.]|Application startup (complete|failed)[.]"]),
+            "--grep=backend[.]startup-stack|app-lifespan-(enter|ready)|Waiting for application startup[.]|Application startup (complete|failed)[.]"]),
         ("service journal", ["journalctl", "--boot", "--no-pager", "--output=short-monotonic", "--lines=120",
                              *[argument for unit in UNITS for argument in ("--unit", unit)]])]
     # Also redact the per-machine backend credential if a dependency logs it.
@@ -109,6 +109,10 @@ def startup_detail(reports):
             event = json.loads(line)
         except ValueError:
             continue
+        if event == {"event": "backend.startup", "stage": "app-lifespan-enter"}:
+            phase = "waiting"
+        if event == {"event": "backend.startup", "stage": "app-lifespan-ready"}:
+            phase = "complete"
         if not isinstance(event, dict) or event.get("event") != "backend.startup-stack":
             continue
         elapsed, frames = event.get("elapsed_seconds"), event.get("frames")

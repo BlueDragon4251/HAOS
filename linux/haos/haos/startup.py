@@ -1,4 +1,5 @@
 """Bounded startup diagnosis without arguments, locals, source lines or secrets."""
+from contextlib import asynccontextmanager
 import json
 from pathlib import PurePosixPath
 import re
@@ -29,9 +30,21 @@ class StartupDiagnosis:
         self.thread=threading.Thread(target=self.watch,name='haos-startup-diagnosis',daemon=True)
 
     def mark(self,stage):
-        if stage not in {'web-import','gui-registration','cli-import','canonical-cli','returned'}:
+        if stage not in {'web-import','gui-registration','cli-import','canonical-cli','returned','app-lifespan-enter','app-lifespan-ready'}:
             raise ValueError('fixed startup phase required')
         print(json.dumps({'event':'backend.startup','stage':stage}),flush=True)
+
+    def record_lifespan(self, app):
+        original = app.router.lifespan_context
+
+        @asynccontextmanager
+        async def traced(application):
+            self.mark('app-lifespan-enter')
+            async with original(application) as state:
+                self.mark('app-lifespan-ready')
+                yield state
+
+        app.router.lifespan_context = traced
 
     def watch(self):
         began=time.monotonic();thresholds=iter((30,90,150));threshold=next(thresholds)

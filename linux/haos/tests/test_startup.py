@@ -28,3 +28,34 @@ def test_only_fixed_startup_phases_can_be_logged(capsys):
     assert not capsys.readouterr().out
     diagnosis.mark('web-import')
     assert json.loads(capsys.readouterr().out)=={'event':'backend.startup','stage':'web-import'}
+
+
+def test_lifespan_trace_preserves_context_state_and_shutdown(capsys):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    state = {"fixture": True}
+    calls = []
+
+    @asynccontextmanager
+    async def original(application):
+        assert application is app
+        calls.append("start")
+        try:
+            yield state
+        finally:
+            calls.append("stop")
+
+    app = SimpleNamespace(router=SimpleNamespace(lifespan_context=original))
+    StartupDiagnosis(9119).record_lifespan(app)
+
+    async def run():
+        async with app.router.lifespan_context(app) as seen:
+            assert seen is state
+            assert calls == ["start"]
+        assert calls == ["start", "stop"]
+
+    asyncio.run(run())
+    out = capsys.readouterr().out
+    assert out.index("app-lifespan-enter") < out.index("app-lifespan-ready")
