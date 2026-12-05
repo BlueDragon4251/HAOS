@@ -311,6 +311,7 @@ def startup_markers(journal, invocation, captured):
     identity, started = invocation
     markers = {}
     groups = {}
+    gateway = None
     allowed_dependencies = ("fastapi", "starlette", "pydantic", "httpx", "openai",
                             "anthropic", "cryptography", "mcp", "uvicorn")
     for raw in journal.splitlines():
@@ -334,6 +335,12 @@ def startup_markers(journal, invocation, captured):
             else:
                 event = json.loads(message)
                 label = next((name for name, marker in TIMELINE_MARKERS.items() if event == marker), None)
+                if isinstance(event, dict) and event.get("event") == "backend.startup-gateway-import":
+                    keys = ("wall_ms", "process_ms", "thread_ms")
+                    if set(event) == {"event", *keys} and all(
+                        type(event[key]) is int and 0 <= event[key] <= 1_800_000 for key in keys
+                    ):
+                        gateway = tuple(event[key] for key in keys)
                 if isinstance(event, dict) and event.get("event") == "backend.startup-stack":
                     sample, frames = event.get("elapsed_seconds"), event.get("frames")
                     if type(sample) is int and sample in (30, 90, 150) and isinstance(frames, list) and len(frames) <= 12:
@@ -355,7 +362,7 @@ def startup_markers(journal, invocation, captured):
                 markers[label] = min(at, markers.get(label, at))
         except (ValueError, RecursionError):
             continue
-    return markers, groups
+    return markers, groups, gateway
 
 
 def report_health_timeline(poll_started, deadline, verdict, first_ready):
@@ -366,7 +373,7 @@ def report_health_timeline(poll_started, deadline, verdict, first_ready):
         print("HAOS_STARTUP_TIMELINE=invocation-unconfirmed", flush=True)
         return
     identity, started = invocation
-    markers, groups = {}, {}
+    markers, groups, gateway = {}, {}, None
     try:
         journal = subprocess.run(["journalctl", "--boot", "--no-pager", "--output=json",
             "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID,__MONOTONIC_TIMESTAMP", "--lines=48",
@@ -374,7 +381,7 @@ def report_health_timeline(poll_started, deadline, verdict, first_ready):
             "|^HERMES_BACKEND_READY port=9119$",
             f"_SYSTEMD_INVOCATION_ID={identity}"], capture_output=True, text=True,
             errors="replace", timeout=5, check=True)
-        markers, groups = startup_markers(journal.stdout, invocation, time.monotonic())
+        markers, groups, gateway = startup_markers(journal.stdout, invocation, time.monotonic())
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     def age(at):
@@ -385,6 +392,9 @@ def report_health_timeline(poll_started, deadline, verdict, first_ready):
     fields = (*((label, markers.get(label)) for label in (*TIMELINE_MARKERS, "post-bind")),
               ("poll", poll_started), ("deadline", deadline), ("verdict", verdict), ("http-ready", first_ready))
     print("HAOS_STARTUP_TIMELINE=" + " ".join(f"{label}={age(at)}" for label, at in fields), flush=True)
+    if gateway is not None:
+        wall, process, thread = gateway
+        print(f"HAOS_GATEWAY_IMPORT=wall_ms={wall} process_ms={process} thread_ms={thread}", flush=True)
     if groups:
         print("HAOS_STARTUP_GROUPS=" + " ".join(f"s{key}={groups.get(key, 'na')}" for key in (30, 90, 150)), flush=True)
 

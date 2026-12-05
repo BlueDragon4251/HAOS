@@ -34,6 +34,24 @@ CLI_MARKERS = (
 )
 
 
+# Fixed probe only; use both process and importing-thread clocks because
+# background threads can otherwise make CPU time look like import work.
+GATEWAY_TIMING = {
+    "server-flush-import": (
+        "haos_gateway_wall = time.monotonic_ns()",
+        "haos_gateway_process = time.process_time_ns()",
+        "haos_gateway_thread = time.thread_time_ns()",
+    ),
+    "server-flush-install": (
+        "haos_gateway_thread_ms = (time.thread_time_ns() - haos_gateway_thread) // 1_000_000",
+        "haos_gateway_process_ms = (time.process_time_ns() - haos_gateway_process) // 1_000_000",
+        "haos_gateway_wall_ms = (time.monotonic_ns() - haos_gateway_wall) // 1_000_000",
+        """print('{"event":"backend.startup-gateway-import","wall_ms":%d,"process_ms":%d,"thread_ms":%d}' """
+        """% (haos_gateway_wall_ms, haos_gateway_process_ms, haos_gateway_thread_ms), flush=True)""",
+    ),
+}
+
+
 
 def instrument(source: bytes, expected_sha: str, markers: tuple) -> bytes:
     if hashlib.sha256(source).hexdigest() != expected_sha:
@@ -47,6 +65,15 @@ def instrument(source: bytes, expected_sha: str, markers: tuple) -> bytes:
         indent = " " * (len(anchor) - len(anchor.lstrip(" ")))
         statement = (f'{indent}if os.environ.get("HERMES_SERVE_HEADLESS") == "1":\n'
                      f'{indent}    print(\'{{"event":"backend.startup","stage":"{label}"}}\', flush=True)\n')
+        extra = "".join(f"{indent}    {line}\n" for line in GATEWAY_TIMING.get(label, ()))
+        if label == "server-flush-install":
+            guard, marker = statement.splitlines(keepends=True)
+            statement = f"{indent}if haos_gateway_measure:\n" + extra + guard + marker
+        elif label == "server-flush-import":
+            statement = (f'{indent}haos_gateway_measure = os.environ.get("HERMES_SERVE_HEADLESS") == "1"\n'
+                         f"{indent}if haos_gateway_measure:\n" + statement.splitlines(keepends=True)[1] + extra)
+        else:
+            statement += extra
         records.append((line_start, statement))
     if [start for start, _ in records] != sorted(start for start, _ in records):
         raise ValueError("unexpected diagnostic anchor ordering")

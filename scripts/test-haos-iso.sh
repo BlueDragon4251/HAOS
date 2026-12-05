@@ -183,6 +183,11 @@ if timeline:
             metric = ' '.join(label + '=' + ('na' if age == 'na' else str(int(age)) + 's')
                               for label, age in zip(timeline_fields, ages))
             print(f'Boot {stage}: Hermes startup timeline (service age): {metric}', flush=True)
+gateway = re.findall(r'(?:^|: )HAOS_GATEWAY_IMPORT=wall_ms=([0-9]{1,7}) process_ms=([0-9]{1,7}) thread_ms=([0-9]{1,7})\r?$', before_failure, re.M)
+if gateway:
+    wall, process, thread = map(int, gateway[-1])
+    if max(wall, process, thread) <= 1800000:
+        print(f'Boot {stage}: Hermes gateway import: wall={wall}ms process_cpu={process}ms thread_cpu={thread}ms', flush=True)
 group = r'(na|other|fastapi|starlette|pydantic|httpx|openai|anthropic|cryptography|mcp|uvicorn|hermes-web|haos-gui)'
 groups = re.findall(r'(?:^|: )HAOS_STARTUP_GROUPS=s30=' + group + ' s90=' + group + ' s150=' + group + r'\r?$', before_failure, re.M)
 if groups:

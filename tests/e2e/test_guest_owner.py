@@ -675,7 +675,10 @@ def test_health_timeline_matches_invocation_and_filters_untrusted_values(monkeyp
     sample = guest.json.dumps({"event": "backend.startup-stack", "elapsed_seconds": 30,
         "frames": [{"module": "hermes/.venv/lib/python3.11/site-packages/pydantic/main.py"},
                    {"module": "hermes/hermes_cli/web_server.py"}]})
-    rows = [*early, journal_row(70, sample), journal_row(191, ready, "b" * 32), journal_row(39, entry),
+    gateway = '{"event":"backend.startup-gateway-import","wall_ms":24000,"process_ms":22000,"thread_ms":21000}'
+    rows = [*early, journal_row(70, sample), journal_row(152, gateway),
+            journal_row(153, gateway.replace("24000", "9999999")),
+            journal_row(154, gateway.replace("21000", "1"), "b" * 32), journal_row(191, ready, "b" * 32), journal_row(39, entry),
             journal_row(235, ready), journal_row(215, ready),
             journal_row(184, entry), journal_row(181, entry),
             journal_row(220, "HERMES_BACKEND_READY port=9119"),
@@ -695,6 +698,7 @@ def test_health_timeline_matches_invocation_and_filters_untrusted_values(monkeyp
         "HAOS_HEALTH_SERVICE_AGE_SECONDS=190",
         "HAOS_STARTUP_TIMELINE=web-import=1 web-config=2 web-fastapi=na web-lifecycle=na web-helpers=na web-routers=na web-register=49 web-plugins=na web-import-done=52 gui-registration=55 cli-import=59 canonical-cli=79 cli-dispatch=na cli-dashboard=na cli-prep-runtime=na cli-skills=na cli-skills-done=na cli-plugins=na cli-plugins-done=na server-enter=na server-uvicorn=na server-uvicorn-done=na server-flush-import=na server-flush-install=na server-port-check=na server-multi-import=na server-multi-activate=na server-run=na "
         "app-enter=141 app-ready=175 post-bind=180 poll=9 deadline=189 verdict=190 http-ready=193",
+        "HAOS_GATEWAY_IMPORT=wall_ms=24000 process_ms=22000 thread_ms=21000",
         "HAOS_STARTUP_GROUPS=s30=pydantic s90=na s150=na",
     ]
 
@@ -717,3 +721,8 @@ def test_public_timeline_renders_only_fixed_bounded_fields(tmp_path):
     assert "app-enter=141s app-ready=175s post-bind=180s poll=9s deadline=189s verdict=190s http-ready=193s" in result.stdout
     assert "Hermes startup sample groups (30/90/150s): pydantic/na/other" in result.stdout
     assert "private" not in result.stdout + result.stderr
+    metrics = run_host_acceptance_receipt(tmp_path,
+        "HAOS_GATEWAY_IMPORT=wall_ms=24000 process_ms=22000 thread_ms=21000\r\n"
+        "HAOS_GATEWAY_IMPORT=wall_ms=3 process_ms=4 thread_ms=5 private\r\nHAOS_ACCEPTANCE_FAILED\n")
+    assert metrics.returncode == 1
+    assert "gateway import: wall=24000ms process_cpu=22000ms thread_cpu=21000ms" in metrics.stdout
