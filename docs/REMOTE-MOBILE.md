@@ -91,3 +91,33 @@ sudo /usr/bin/haos-owner remote renew mein-handy --hours 12
 
 Der Vorgang wird im root-eigenen Audit protokolliert. Die konkrete
 Missionsliste und Screenshot-Freigabe bleiben unverändert.
+
+## Betrieb an wechselnden Standorten
+
+HAOS nutzt weiterhin die vor Ort verfügbare Netzwerkkonfiguration. Optional
+kann ein Eigentümer in einer root-eigenen Datei `/etc/haos/sites.json`
+nicht überlappende lokale IPv4-Subnetze benennen, zum Beispiel:
+
+```json
+{"version":1,"sites":{"hauptstandort":"10.11.20.0/24","zweiter-standort":"10.11.21.0/24"}}
+```
+
+`sudo haos-owner site-status` liest den aktuellen Standort-Hinweis aus
+den aktiven physischen Schnittstellen. Kein Treffer oder mehrere private
+Netze wählen keinen Standort. VPNs werden nicht als physische Schnittstellen
+gewertet. Dieser Hinweis schaltet niemals DNS, Routen, Dienste, Firewall
+oder Zugriffsrechte um und kann gleiche Netzadressen an unterschiedlichen
+Orten nicht auseinanderhalten.
+
+Für privaten Fernzugriff kann ein autorisierter Tailscale-Subnetzrouter
+die passende Standort-Route bereitstellen. Dafür sind weder öffentliche
+Portweiterleitungen noch Dynu notwendig. Das ersetzt keine TLS-Identität,
+Gerätefreigabe oder passende Server-Bind-Adresse.
+
+Für direktes Wake-on-LAN berechnet die Android-App die Broadcast-Adresse
+aus der aktiven privaten IPv4-Adresse und Präfixlänge im WLAN/Ethernet.
+Sie sendet nicht über Mobilfunk oder ein als aktiv gemeldetes VPN. Für
+Fernstart muss ein erreichbarer, autorisierter Sender im Ziel-LAN (zum
+Beispiel der Router) das Magic Packet lokal senden; eine solche
+Router-Schnittstelle ist hier noch nicht eingebaut. Ein gesendetes Paket
+bestätigt nicht, dass die Hardware gestartet ist.

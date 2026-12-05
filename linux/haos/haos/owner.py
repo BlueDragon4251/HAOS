@@ -93,6 +93,7 @@ def main():
     sub.add_parser("prepare")
     sub.add_parser("cleanup")
     sub.add_parser("status")
+    sub.add_parser("site-status", help="read-only hint for the local network site")
     sub.add_parser("stop")
     sub.add_parser("start")
     onboard = sub.add_parser("setup",
@@ -258,6 +259,9 @@ def main():
             print(json.dumps(initial_setup.finalize(), indent=2))
         else:
             raise PermissionError("unknown local setup operation")
+    elif args.action == "site-status":
+        from .site_status import status
+        print(json.dumps(status(), indent=2))
     elif args.action=='remote':
         from .remote_setup import owner_remote
         print(json.dumps(owner_remote(args),indent=2))

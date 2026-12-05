@@ -63,7 +63,6 @@ private fun MobileApp() {
     var status by remember { mutableStateOf("Nicht verbunden") }
     var busy by remember { mutableStateOf(false) }
     var wakeMac by remember { mutableStateOf("") }
-    var wakeBroadcast by remember { mutableStateOf("192.168.1.255") }
     var waking by remember { mutableStateOf(false) }
     var wakeFeedback by remember { mutableStateOf("") }
     var selectedMission by remember { mutableStateOf("") }
@@ -357,18 +356,15 @@ private fun MobileApp() {
                                 label = { Text("Ethernet-MAC des PCs") },
                                 placeholder = { Text("02:11:22:33:44:55") })
                             Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(value = wakeBroadcast,
-                                onValueChange = { wakeBroadcast = it },
-                                singleLine = true, modifier = Modifier.fillMaxWidth(),
-                                label = { Text("LAN-Broadcast-Adresse") },
-                                placeholder = { Text("192.168.1.255") })
+                            Text("Die App erkennt die Broadcast-Adresse im aktiven lokalen Netz automatisch.",
+                                color = muted, fontSize = 12.sp)
                             Spacer(Modifier.height(10.dp))
                             Button(
                                 onClick = {
                                     waking = true
                                     wakeFeedback = ""
                                     scope.launch {
-                                        runCatching { WakeOnLan.send(wakeMac, wakeBroadcast) }
+                                        runCatching { WakeOnLan.send(context, wakeMac) }
                                             .onSuccess {
                                                 wakeFeedback = "Magic Packet gesendet. Ob der PC gestartet ist, kann die App ohne Host-Verbindung nicht feststellen."
                                             }
