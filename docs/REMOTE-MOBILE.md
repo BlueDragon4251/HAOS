@@ -65,6 +65,9 @@ annehmen. Das hier ist eine lokale PKI-Provisionierung und ersetzt
 **weder** den echten HP-Hardwaretest **noch** einen zukünftigen
 Ende-zu-Ende-WAN-Fernsteuerungs-/Fernstartmechanismus.
 
+Für einen Anschluss mit wechselnder öffentlicher IPv4 gibt es einen getrennten
+[Dynamic-DNS-Schritt](DYNAMIC-DNS.md). Das schaltet keine Fernsteuerung frei.
+
 ## Grenzen
 
 - Zertifikate werden erstmalig erstellt; bestehende PKI wird nicht
