@@ -10,6 +10,15 @@ enrolled owner and recovery codes. Exact-source installed acceptance is pending.
 wizard/lock screen and recovery-media flow remain unfinished. No default owner password or
 automatic owner privilege is created. Continue to use disposable VMs.
 
+## Tastatur vor der grafischen Kontoerstellung
+
+Die lokale Ersteinrichtung startet mit Deutsch (Österreich). Vor der ersten
+Passworteingabe lässt sich das Layout unter **Administrator** umschalten.
+Bereits getippte Passwörter werden beim Wechsel geleert, der Benutzername
+bleibt erhalten. Das Layout gilt zunächst nur im geschützten Setup-Fenster.
+Dauerhafte Sprache und Tastatur werden separat unter **Sprache / Tastatur**
+übernommen.
+
 ## Separate owner console enrollment
 
 From an independently authenticated root console, stop execution, then create a new account:

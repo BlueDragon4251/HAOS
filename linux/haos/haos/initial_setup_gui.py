@@ -6,11 +6,13 @@ disabled while real UEFI/BIOS and input-device acceptance is pending.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 from . import initial_setup
-from .setup_errors import describe_error
+from .setup_errors import SetupStageError, describe_error
+from .region import CONSOLE_MAP
 from .hermes_capabilities import provider_rows, gateway_rows
 
 
@@ -21,6 +23,32 @@ def session_allowed(env=None, uid=None):
             and env.get("DISPLAY") == ":8"
             and not any(env.get(k) for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
             and not env.get("WAYLAND_DISPLAY"))
+
+
+SETUP_LAYOUTS = {
+    "Deutsch (Österreich)": "at",
+    "Deutsch (Deutschland)": "de",
+    "Englisch (USA)": "us",
+    "Englisch (Großbritannien)": "gb",
+    "Französisch (Frankreich)": "fr",
+    "Deutsch (Schweiz)": "ch",
+}
+
+
+def apply_setup_keyboard(layout: str) -> bool:
+    """Change only the protected X setup seat; never persist system settings."""
+    if not session_allowed():
+        raise PermissionError("keyboard preview requires the trusted local setup console")
+    if layout not in CONSOLE_MAP:
+        raise ValueError("unsupported setup keyboard")
+    try:
+        subprocess.run(["/usr/bin/setxkbmap", "-layout", layout], check=True,
+                       timeout=8, capture_output=True,
+                       env={"DISPLAY": ":8", "XAUTHORITY": "/run/haos-setup-display/Xauthority",
+                            "PATH": "/usr/bin:/bin", "LANG": "C"})
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SetupStageError("REGION_SETUP_X", error) from None
+    return True
 
 
 class Wizard:
@@ -55,6 +83,7 @@ class Wizard:
         self.codes = []
         self.codes_confirmed = False
         self.owner_username = ""
+        self.setup_layout = "Deutsch (Österreich)"
         self.variables = {}
         self.running = False
         self._build()
@@ -289,6 +318,25 @@ class Wizard:
                     self._button(self.content, "Unterbrochenen Versuch sicher zurücksetzen",
                                  clear_interrupted).pack(anchor="w", pady=8)
                     return
+                layout = self._choice(
+                    self.content, "Tastatur für die Passworteingabe", SETUP_LAYOUTS, self.setup_layout
+                )
+                def change_keyboard():
+                    selected = layout.get()
+                    # Never carry secret characters between two layouts.
+                    password.delete(0, tk.END)
+                    repeated.delete(0, tk.END)
+                    changed = self._run(
+                        lambda: apply_setup_keyboard(SETUP_LAYOUTS[selected]),
+                        success=f"Tastatur aktiv: {selected}. Gilt nur für dieses Setup.",
+                    )
+                    if changed:
+                        self.setup_layout = selected
+                    else:
+                        layout.set(self.setup_layout)
+                self._button(self.content, "Tastatur fürs Setup übernehmen", change_keyboard).pack(
+                    anchor="w", pady=(5, 0)
+                )
                 username = self._field(self.content, "Administrator-Benutzername (klein geschrieben)")
                 password = self._field(self.content, "Passwort · mindestens 20 Zeichen", secret=True)
                 repeated = self._field(self.content, "Passwort wiederholen", secret=True)
@@ -380,9 +428,12 @@ class Wizard:
                        "System- und Konsolensprache werden mit localectl gesetzt. Änderungen gelten nach neuer Anmeldung.")
             languages = ["de_AT.UTF-8", "de_DE.UTF-8", "en_US.UTF-8", "en_GB.UTF-8", "fr_FR.UTF-8"]
             language = self._choice(self.content, "Systemsprache", languages, "de_AT.UTF-8")
-            keyboard = self._choice(self.content, "Tastaturlayout", ["at", "de", "us", "gb", "fr", "ch"], "at")
-            self._button(self.content, "Sprache und Tastatur übernehmen",
-                         lambda: self._run(lambda: initial_setup.configure_region(language.get(), keyboard.get())),
+            keyboard = self._choice(self.content, "Tastaturlayout", SETUP_LAYOUTS, self.setup_layout)
+            def save_region():
+                selected = keyboard.get()
+                if self._run(lambda: initial_setup.configure_region(language.get(), SETUP_LAYOUTS[selected])):
+                    self.setup_layout = selected
+            self._button(self.content, "Sprache und Tastatur übernehmen", save_region,
                          primary=True).pack(anchor="w", pady=24)
         elif name == "provider":
             self._head("Hermes · Provider & Modell",

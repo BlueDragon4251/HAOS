@@ -9,6 +9,7 @@ from haos.initial_setup_gui import Wizard
 
 def main():
     events = []
+    layouts = []
     codes = [f"fixture-code-{n}" for n in range(10)]
 
     def account_status():
@@ -34,6 +35,8 @@ def main():
             RecoveryCodes=lambda: SimpleNamespace(issue=lambda uid: codes.copy()),
         ),
         patch.object(initial_setup.subprocess, "run", lambda *a, **kw: events.append("stop")),
+        patch("haos.initial_setup_gui.apply_setup_keyboard",
+              lambda layout: layouts.append(layout) or True),
         patch.multiple(owner, stopped=lambda: None, audit=lambda *a: None),
     ):
         wizard = Wizard(tk)
@@ -46,6 +49,17 @@ def main():
             ]
             username, password, repeated = fields
             username.insert(0, "localadmin")
+            [picker] = [child for child in wizard.content.winfo_children() if isinstance(child, tk.OptionMenu)]
+            picker["menu"].invoke(2)
+            [apply] = [child for child in wizard.content.winfo_children()
+                       if isinstance(child, tk.Button) and child.cget("text") == "Tastatur fürs Setup übernehmen"]
+            password.insert(0, "typed before changing")
+            repeated.insert(0, "typed before changing")
+            apply.invoke()
+            assert layouts == ["us"] and not events
+            assert username.get() == "localadmin"
+            assert password.get() == repeated.get() == ""
+            assert "Englisch (USA)" in wizard.status.cget("text")
             for field in (password, repeated):
                 field.insert(0, "too short")
             create.invoke()

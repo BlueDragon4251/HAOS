@@ -37,6 +37,7 @@ STAGES = {
     "OWNER_CODES": ("HAOS-OWNER-RECOVERY", "Die Wiederherstellungscodes konnten nicht erzeugt werden."),
     "OWNER_AUDIT": ("HAOS-OWNER-AUDIT", "Der geschützte Abschluss der Kontoerstellung ist fehlgeschlagen."),
     "PROFILE": ("HAOS-PROFILE-WRITE", "Benutzerprofil konnte nicht in /home/hermes gespeichert werden."),
+    "REGION_SETUP_X": ("HAOS-SETUP-KEYBOARD", "Das Layout für die Passworteingabe konnte nicht geändert werden."),
     "REGION_SYSTEM": ("HAOS-REGION-SYSTEM", "Die systemweite Sprache oder Tastatur konnte nicht gesetzt werden."),
     "REGION_OBSERVER": ("HAOS-REGION-PROFILE", "Die Spracheinstellungen konnten nicht in /home/hermes gespeichert werden."),
 }
