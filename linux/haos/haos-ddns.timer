@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh the owner-configured HAOS Dynamic DNS record
+
+[Timer]
+OnBootSec=90s
+# Dynu requests at least ten minutes after a maintenance response.
+OnUnitInactiveSec=10min
+AccuracySec=15s
+Unit=haos-ddns.service
+
+[Install]
+WantedBy=timers.target
