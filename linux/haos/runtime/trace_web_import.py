@@ -14,6 +14,12 @@ WEB_MARKERS = (
     ("web-plugins", "\n_mount_plugin_api_routes()\n"),
     ("server-enter", '    _apply_ssh_session_token(ssh_session_token or "")'),
     ("server-uvicorn", "    config, server = _build_uvicorn_server("),
+    ('server-uvicorn-done', '    # Flush-on-kill guard'),
+    ('server-flush-import', '        from tui_gateway.server import install_exit_flush_signal_handlers'),
+    ('server-flush-install', '        install_exit_flush_signal_handlers()'),
+    ('server-port-check', '    if _port_bind_conflict(host, port):'),
+    ('server-multi-import', '        from tui_gateway.launch_profile_policy import activate_multi_profile_hosting_eagerly'),
+    ('server-multi-activate', '        activate_multi_profile_hosting_eagerly()'),
     ("server-run", "    _run_serve(_serve, config, host, port)"),
 )
 CLI_SHA256 = "3b89b46e67f35398ba0af6b3441172490469702cd0e4e0381ff7e45ea78b2eef"

@@ -295,6 +295,12 @@ TIMELINE_MARKERS = {
     "cli-plugins-done": {"event": "backend.startup", "stage": "cli-plugins-done"},
     "server-enter": {"event": "backend.startup", "stage": "server-enter"},
     "server-uvicorn": {"event": "backend.startup", "stage": "server-uvicorn"},
+    "server-uvicorn-done": {"event": "backend.startup", "stage": "server-uvicorn-done"},
+    "server-flush-import": {"event": "backend.startup", "stage": "server-flush-import"},
+    "server-flush-install": {"event": "backend.startup", "stage": "server-flush-install"},
+    "server-port-check": {"event": "backend.startup", "stage": "server-port-check"},
+    "server-multi-import": {"event": "backend.startup", "stage": "server-multi-import"},
+    "server-multi-activate": {"event": "backend.startup", "stage": "server-multi-activate"},
     "server-run": {"event": "backend.startup", "stage": "server-run"},
     "app-enter": {"event": "backend.startup", "stage": "app-lifespan-enter"},
     "app-ready": {"event": "backend.startup", "stage": "app-lifespan-ready"},
@@ -363,7 +369,7 @@ def report_health_timeline(poll_started, deadline, verdict, first_ready):
     markers, groups = {}, {}
     try:
         journal = subprocess.run(["journalctl", "--boot", "--no-pager", "--output=json",
-            "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID,__MONOTONIC_TIMESTAMP", "--lines=40",
+            "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID,__MONOTONIC_TIMESTAMP", "--lines=48",
             "--grep=backend[.]startup|app-lifespan-(enter|ready)|web-(import|config|fastapi|lifecycle|helpers|routers|register|plugins)"
             "|^HERMES_BACKEND_READY port=9119$",
             f"_SYSTEMD_INVOCATION_ID={identity}"], capture_output=True, text=True,
