@@ -2,6 +2,7 @@ package at.haos.mobile
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -17,7 +18,8 @@ import javax.net.ssl.TrustManagerFactory
 
 data class Mission(val id: String, val state: String)
 
-data class RemoteCapture(val program: String, val instance: String, val image: ByteArray)
+data class RemoteCapture(val program: String, val instance: String, val image: ByteArray,
+                         val expiresAtElapsedMillis: Long)
 data class RemoteMissionSnapshot(val mission: String, val captures: List<RemoteCapture>,
                                  val active: Boolean)
 data class MissionEvent(val sequence: Long, val kind: String)
@@ -103,6 +105,7 @@ class AuthenticatedViewer(val endpoint: URL, p12: ByteArray, secret: CharArray, 
         require(result.getString("mission") == id) { "Falsche Missionszuordnung." }
         val active = result.getBoolean("mission_active")
         val authority = result.getBoolean("authority_available")
+        val receivedElapsed = SystemClock.elapsedRealtime()
         val now = System.currentTimeMillis()
         val rows = result.getJSONArray("applications")
         require(rows.length() <= 4) { "Zu viele freigegebene Anwendungsfenster." }
@@ -111,14 +114,15 @@ class AuthenticatedViewer(val endpoint: URL, p12: ByteArray, secret: CharArray, 
                 val app = rows.getJSONObject(index)
                 if (app.isNull("jpeg") || app.isNull("capture_at")) continue
                 val at = app.getDouble("capture_at")
-                if (!RemoteSnapshotPolicy.canDisplay(active, authority, at, now)) continue
+                val remaining = RemoteSnapshotPolicy.remainingLifetimeMillis(active, authority, at, now)
+                if (remaining == 0L) continue
                 val encoded = app.getString("jpeg")
                 require(encoded.length <= 98304 && encoded.startsWith("/9j/")) {
                     "Ungültige Aufnahme."
                 }
                 val bytes = RemoteSnapshotPolicy.verifyJpeg(Base64.getDecoder().decode(encoded))
                 add(RemoteCapture(app.getString("program").take(96),
-                                  app.getString("instance").take(64), bytes))
+                                  app.getString("instance").take(64), bytes, receivedElapsed + remaining))
             }
         }
         return RemoteMissionSnapshot(id, captures, active && authority)

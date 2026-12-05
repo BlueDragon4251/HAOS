@@ -22,9 +22,20 @@ object RemoteSnapshotPolicy {
         captureTimestampSeconds: Double,
         nowMillis: Long
     ): Boolean {
-        if (!missionActive || !authorityAvailable || !captureTimestampSeconds.isFinite()) return false
+        return remainingLifetimeMillis(missionActive, authorityAvailable, captureTimestampSeconds, nowMillis) > 0
+    }
+
+    /** Round down, so conversion to the monotonic clock cannot extend a grant. */
+    fun remainingLifetimeMillis(
+        missionActive: Boolean,
+        authorityAvailable: Boolean,
+        captureTimestampSeconds: Double,
+        nowMillis: Long
+    ): Long {
+        if (!missionActive || !authorityAvailable || !captureTimestampSeconds.isFinite()) return 0
         val age = nowMillis.toDouble() - captureTimestampSeconds * 1000.0
-        return age >= 0 && age < MAX_CAPTURE_AGE_MILLIS
+        if (age < 0 || age >= MAX_CAPTURE_AGE_MILLIS) return 0
+        return (MAX_CAPTURE_AGE_MILLIS - age).toLong()
     }
 
     fun verifyJpeg(image: ByteArray): ByteArray {

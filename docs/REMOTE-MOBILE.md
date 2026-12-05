@@ -44,7 +44,9 @@ sudo /usr/bin/haos-owner remote status
 Ein gerätegebundenes Recht gilt höchstens 24 Stunden, immer nur für
 explizite Missions-UUIDs. `--share-screenshots` ermöglicht **nur**
 Missions-Anwendungs-Captures, keinen vollständigen Desktop und keine Eingaben.
-Ohne das Flag zeigt der Client keine Screenshots.
+Ohne das Flag zeigt der Client keine Screenshots. Jede Aufnahme blendet die
+App spätestens 15 Sekunden nach Aufnahme aus, auch bei einer stockenden
+Verbindung. Ein erneuter Abruf derselben Aufnahme verlängert ihre Anzeige nicht.
 
 Widerruf, sofort auch für bereits verbundene Geräte:
 

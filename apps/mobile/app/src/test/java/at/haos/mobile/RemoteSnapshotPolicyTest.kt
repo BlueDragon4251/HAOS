@@ -25,6 +25,18 @@ class RemoteSnapshotPolicyTest {
         assertFalse(RemoteSnapshotPolicy.canDisplay(true, true, Double.NaN, now))
     }
 
+    @Test fun remainingLifetimeNeverResetsWhenAnOldFrameArrives() {
+        val now = 1_000_000L
+        fun remaining(at: Double) = RemoteSnapshotPolicy.remainingLifetimeMillis(true, true, at, now)
+        assertEquals(15000L, remaining(1000.0))
+        assertEquals(1000L, remaining(986.0))
+        assertEquals(0L, remaining(985.0005))
+        assertEquals(0L, remaining(985.0))
+        assertEquals(0L, remaining(1000.0005))
+        assertEquals(0L, remaining(Double.POSITIVE_INFINITY))
+        assertEquals(0L, RemoteSnapshotPolicy.remainingLifetimeMillis(true, false, 1000.0, now))
+    }
+
     @Test fun rejectsNonJpegAndOversizedOrEmptyFiles() {
         val jpeg = ByteArray(128) { 0x22 }
         jpeg[0] = 0xff.toByte(); jpeg[1] = 0xd8.toByte()

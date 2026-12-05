@@ -1,11 +1,13 @@
 package at.haos.mobile
 
 import android.os.Bundle
+import android.os.SystemClock
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -71,7 +73,9 @@ private fun MobileApp() {
     var eventStatus by remember { mutableStateOf("Keine Ereignisse geladen") }
 
     var missionMenuOpen by remember { mutableStateOf(false) }
-    var remoteCaptures by remember { mutableStateOf<List<RemoteCapture>>(emptyList()) }
+    var remoteCaptures by remember(session, tab, selectedMission) {
+        mutableStateOf<List<RemoteCapture>>(emptyList())
+    }
     var remoteStatus by remember { mutableStateOf("Kein freigegebenes Anwendungsfenster.") }
 
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -101,20 +105,41 @@ private fun MobileApp() {
         if (session == null || tab != Tab.Desktop || selectedMission.isBlank()) return@LaunchedEffect
         while (true) {
             val result = runCatching { session!!.applicationSnapshot(selectedMission) }
+            coroutineContext.ensureActive()
             result.onSuccess { snapshot ->
-                remoteCaptures = snapshot.captures
+                val now = SystemClock.elapsedRealtime()
+                remoteCaptures = snapshot.captures.filter { it.expiresAtElapsedMillis > now }
                 remoteStatus = if (!snapshot.active) {
                     "Diese Mission führt derzeit keine freigegebene Anwendung aus."
-                } else if (snapshot.captures.isEmpty()) {
+                } else if (remoteCaptures.isEmpty()) {
                     "Keine aktuelle, freigegebene Aufnahme (maximal 15 Sekunden gültig)."
                 } else {
-                    "Nur Beobachtung · ${snapshot.captures.size} freigegebene Aufnahme(n)"
+                    "Nur Beobachtung · ${remoteCaptures.size} freigegebene Aufnahme(n)"
                 }
             }.onFailure {
                 remoteCaptures = emptyList()
                 remoteStatus = "Aufnahmen nicht freigegeben oder Verbindung unterbrochen."
             }
             delay(2500)
+        }
+    }
+    // Do not wait for an in-flight network request to remove expired images.
+    LaunchedEffect(session, tab, selectedMission, remoteCaptures) {
+        val batch = remoteCaptures
+        val expires = batch.minOfOrNull { it.expiresAtElapsedMillis } ?: return@LaunchedEffect
+        while (true) {
+            val remaining = expires - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) break
+            delay(remaining)
+        }
+        if (remoteCaptures === batch) {
+            val now = SystemClock.elapsedRealtime()
+            remoteCaptures = batch.filter { it.expiresAtElapsedMillis > now }
+            remoteStatus = if (remoteCaptures.isEmpty()) {
+                "Die letzte Aufnahme ist abgelaufen. Warte auf eine aktuelle Freigabe."
+            } else {
+                "Nur Beobachtung · ${remoteCaptures.size} freigegebene Aufnahme(n)"
+            }
         }
     }
     LaunchedEffect(missions) {
@@ -291,7 +316,9 @@ private fun MobileApp() {
                                 "Keine vollständige Desktopfreigabe, keine Eingaberechte.",
                                 color = muted, fontSize = 11.sp)
                         }
-                        if (remoteCaptures.isEmpty()) {
+                        val now = SystemClock.elapsedRealtime()
+                        val visibleCaptures = remoteCaptures.filter { it.expiresAtElapsedMillis > now }
+                        if (visibleCaptures.isEmpty()) {
                             Box(Modifier.fillMaxWidth().height(160.dp)
                                 .clip(RoundedCornerShape(23.dp))
                                 .background(Color(0xFF08162C))
@@ -300,7 +327,7 @@ private fun MobileApp() {
                                 Icon(Icons.Rounded.DesktopWindows, null, Modifier.size(42.dp), tint = muted)
                             }
                         } else {
-                            remoteCaptures.forEach { capture ->
+                            visibleCaptures.forEach { capture ->
                                 Panel {
                                     Text(capture.program, color = cyan, fontWeight = FontWeight.Bold)
                                     val image = remember(capture.image) {
