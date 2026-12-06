@@ -542,6 +542,40 @@ def desktop_session_report(processes, query):
     }
 
 
+def desktop_activation_report(processes, query):
+    """Observe the stock portal, then try one local D-Bus activation if needed."""
+    public_name = "org.freedesktop.portal.Desktop"
+
+    def names(text):
+        return {line.split()[0] for line in text.splitlines() if line.split()}
+
+    def state(text):
+        fields = {}
+        for line in text.splitlines():
+            key, sep, value = line.partition("=")
+            if sep:
+                fields[key] = value
+        active = fields.get("ActiveState")
+        result = fields.get("Result")
+        return (active if active in {"active", "inactive", "failed", "activating", "deactivating", "reloading"} else "unknown",
+                result if result in {"success", "exit-code", "signal", "timeout", "resources", "dependency", "start-limit-hit", "protocol"} else "unknown")
+
+    initial = query("names")
+    active_before, _ = state(query("portal_unit"))
+    owned = None if not initial.strip() else public_name in names(initial)
+    activation = "not-attempted"
+    current = initial
+    if owned is False:
+        response = query("activate").strip()
+        activation = {"u 1": "started", "u 2": "already-running"}.get(response, "failed")
+        current = query("names")
+    active_after, result = state(query("portal_unit"))
+    report = desktop_session_report(processes, lambda field: current if field == "names" else query(field))
+    report.update(portal_initial=owned, portal_activation=activation, portal_unit_before=active_before,
+                  portal_unit_after=active_after, portal_unit_result=result)
+    return report
+
+
 def emit_desktop_preflight():
     require_disposable_guest()
     uid = pwd.getpwnam("hermes").pw_uid
@@ -549,11 +583,11 @@ def emit_desktop_preflight():
     env = {"PATH": "/usr/sbin:/usr/bin", "LANG": "C", "XDG_RUNTIME_DIR": runtime,
            "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus"}
 
-    def bounded(argv, *, user=False):
+    def bounded(argv, *, user=False, timeout=3):
         if user:
             argv = ["/usr/sbin/runuser", "-u", "hermes", "--", *argv]
         try:
-            result = subprocess.run(argv, env=env, capture_output=True, timeout=3, check=True, text=True)
+            result = subprocess.run(argv, env=env, capture_output=True, timeout=timeout, check=True, text=True)
         except (OSError, UnicodeError, subprocess.SubprocessError):
             return ""
         return result.stdout[:65536]
@@ -567,11 +601,17 @@ def emit_desktop_preflight():
         "capture": ["/usr/bin/busctl", "--user", "--timeout=2s", "get-property",
                     "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
                     "org.freedesktop.portal.ScreenCast", "AvailableSourceTypes"],
+        "portal_unit": ["/usr/bin/systemctl", "--user", "show",
+                        "--property=ActiveState,Result", "xdg-desktop-portal.service"],
+        "activate": ["/usr/bin/busctl", "--user", "--timeout=8s", "call",
+                     "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                     "StartServiceByName", "su", "org.freedesktop.portal.Desktop", "0"],
     }
-    # The guest fixture does not instrument the installed image. Metadata only.
-    report = desktop_session_report(
+    # No desktop-sharing session, input, or consent prompt is created.
+    # A local portal activation is attempted only inside this disposable guest.
+    report = desktop_activation_report(
         bounded(["/usr/bin/ps", "-ww", "-u", str(uid), "-o", "comm=,args="]),
-        lambda field: bounded(queries[field], user=True))
+        lambda field: bounded(queries[field], user=True, timeout=10 if field == "activate" else 3))
     packages = ("niri", "xdg-desktop-portal", "xdg-desktop-portal-gnome", "pipewire")
     for package in packages:
         version = bounded(["/usr/bin/rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}", package]).strip()

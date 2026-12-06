@@ -603,3 +603,36 @@ def test_desktop_preflight_does_not_activate_missing_portal():
     assert witness["mode"] == "cage"
     assert witness["portal"] is False
     assert witness["portal_pointer"] is None
+
+
+def test_desktop_activation_rechecks_names_and_masks_once():
+    calls = []
+    replies = {
+        "names": iter(["org.gnome.Mutter.ScreenCast 123", "org.freedesktop.portal.Desktop 456"]),
+        "portal_unit": iter(["ActiveState=inactive\nResult=success", "ActiveState=active\nResult=success"]),
+        "activate": iter(["u 1"]), "environment": iter(["XDG_CURRENT_DESKTOP=HeraldOS"]),
+        "capture": iter(["u 1"]), "input": iter(["u 0"]),
+    }
+
+    def query(field):
+        calls.append(field)
+        return next(replies[field])
+
+    result = guest.desktop_activation_report("niri niri --session", query)
+    assert result["portal_initial"] is False
+    assert result["portal_activation"] == "started"
+    assert result["portal_unit_before"] == "inactive" and result["portal_unit_after"] == "active"
+    assert result["portal"] is True and result["portal_monitor_capture"] is True
+    assert result["portal_pointer"] is False and result["portal_keyboard"] is False
+    assert calls.count("activate") == 1
+
+
+@pytest.mark.parametrize("names", ["", "org.freedesktop.portal.Desktop 456"])
+def test_desktop_activation_does_not_retry_without_bus_or_when_already_active(names):
+    def query(field):
+        assert field != "activate"
+        return names if field == "names" else ""
+    report = guest.desktop_activation_report("", query)
+    assert report["portal_activation"] == "not-attempted"
+    assert report["portal_initial"] is (True if names else None)
+    assert report["portal_unit_result"] == "unknown"
