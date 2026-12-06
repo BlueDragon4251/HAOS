@@ -184,7 +184,7 @@ def main():
             'actual_private_systemd_credential_delivery':True,'viewer_cannot_read_owner_key_source':True,
             'actual_persisted_missions_over_authenticated_kernel_unix':True,'foreign_mission_unpaired_and_missing_certificate_denied':True,
             'actual_root_and_controller_uid_observation_clients_denied':True,
-            'actual_wayland_app_input_result_and_two_changed_frames_over_tls':True,
+            'actual_local_wayland_application_input_result':True,'actual_two_changed_application_frames_over_tls':True,'remote_client_input_verified':False,
             'actual_consent_expiry_revocation_and_cancel_privacy':True,'actual_cancel_stops_application_cgroup':True,
             'observation_audit_excludes_content_and_pixels':True,'installed_haos_verified':False,'real_browser_device_verified':False,
             'continuous_video_verified':False,'hermes_model_verified':False}),flush=True)

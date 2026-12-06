@@ -7,6 +7,7 @@ import json
 import os
 import pwd
 import pty
+import re
 import secrets
 import select
 import socket
@@ -499,6 +500,85 @@ def verify_runtime_readiness():
             wait_for(condition)
 
 
+def desktop_session_report(processes, query):
+    """Report advertised capabilities only; no session, consent, capture, or input."""
+    sessions = []
+    for line in processes.splitlines():
+        # ps supplies comm then argv for processes of the observer UID only.
+        parts = line.split()
+        if parts and parts[0] == "niri":
+            sessions.append("niri-session" if "--session" in parts[1:] else "niri-nested")
+        elif parts and parts[0] == "cage":
+            sessions.append("cage")
+    modes = sorted(set(sessions) - ({"cage"} if "niri-nested" in sessions else set()))
+    mode = modes[0] if len(modes) == 1 else "unknown"
+    environment = query("environment")
+    desktop_tags = {line.partition("=")[2].lower() for line in environment.splitlines()
+                    if line.startswith("XDG_CURRENT_DESKTOP=")}
+    desktop = next(iter(desktop_tags)) if len(desktop_tags) == 1 else ""
+    if desktop not in {"heraldos", "niri"}:
+        desktop = "unknown"
+    names = query("names")
+    # Read only the first column of busctl's list; don't collect process
+    # arguments or the user session environment in the public receipt.
+    bus_names = {line.split()[0] for line in names.splitlines() if line.split()}
+    portal = "org.freedesktop.portal.Desktop" in bus_names
+
+    def bitmask(field):
+        match = re.fullmatch(r"u ([0-9]{1,10})", query(field).strip()) if portal else None
+        value = int(match.group(1)) if match else None
+        return value if value is not None and value <= 0xffffffff else None
+
+    devices, sources = bitmask("input"), bitmask("capture")
+    return {
+        "mode": mode, "desktop": desktop, "portal": portal,
+        "gnome_backend_active": "org.freedesktop.impl.portal.desktop.gnome" in bus_names,
+        "portal_monitor_capture": None if sources is None else bool(sources & 1),
+        "mutter_capture": "org.gnome.Mutter.ScreenCast" in bus_names,
+        "mutter_input": "org.gnome.Mutter.RemoteDesktop" in bus_names,
+        "portal_keyboard": None if devices is None else bool(devices & 1),
+        "portal_pointer": None if devices is None else bool(devices & 2),
+        "portal_touch": None if devices is None else bool(devices & 4),
+    }
+
+
+def emit_desktop_preflight():
+    require_disposable_guest()
+    uid = pwd.getpwnam("hermes").pw_uid
+    runtime = f"/run/user/{uid}"
+    env = {"PATH": "/usr/sbin:/usr/bin", "LANG": "C", "XDG_RUNTIME_DIR": runtime,
+           "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus"}
+
+    def bounded(argv, *, user=False):
+        if user:
+            argv = ["/usr/sbin/runuser", "-u", "hermes", "--", *argv]
+        try:
+            result = subprocess.run(argv, env=env, capture_output=True, timeout=3, check=True, text=True)
+        except (OSError, UnicodeError, subprocess.SubprocessError):
+            return ""
+        return result.stdout[:65536]
+
+    queries = {
+        "environment": ["/usr/bin/systemctl", "--user", "show-environment"],
+        "names": ["/usr/bin/busctl", "--user", "--acquired", "--no-pager", "--no-legend", "list"],
+        "input": ["/usr/bin/busctl", "--user", "--timeout=2s", "get-property",
+                  "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                  "org.freedesktop.portal.RemoteDesktop", "AvailableDeviceTypes"],
+        "capture": ["/usr/bin/busctl", "--user", "--timeout=2s", "get-property",
+                    "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                    "org.freedesktop.portal.ScreenCast", "AvailableSourceTypes"],
+    }
+    # The guest fixture does not instrument the installed image. Metadata only.
+    report = desktop_session_report(
+        bounded(["/usr/bin/ps", "-ww", "-u", str(uid), "-o", "comm=,args="]),
+        lambda field: bounded(queries[field], user=True))
+    packages = ("niri", "xdg-desktop-portal", "xdg-desktop-portal-gnome", "pipewire")
+    for package in packages:
+        version = bounded(["/usr/bin/rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}", package]).strip()
+        report[package] = version if re.fullmatch(r"[a-zA-Z0-9._+~-]{1,48}", version) else None
+    print("HAOS_DESKTOP_PREFLIGHT=" + json.dumps(report, separators=(",", ":")), flush=True)
+
+
 def main():
     require_disposable_guest()
     progress("device-identity")
@@ -518,6 +598,7 @@ def main():
         assert not active("greetd.service"), "greetd opened before owner enrollment"
     installed_owner_proof = verify_installed_owner_setup(first_boot=not stamp.exists())
     verify_runtime_readiness()
+    emit_desktop_preflight()
     progress("observer-boundaries")
     observer = pwd.getpwnam("hermes")
     administrator_gids = {g.gr_gid for g in grp.getgrall() if g.gr_name in {"wheel", "sudo", "admin"}}

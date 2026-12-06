@@ -121,3 +121,22 @@ Fernstart muss ein erreichbarer, autorisierter Sender im Ziel-LAN (zum
 Beispiel der Router) das Magic Packet lokal senden; eine solche
 Router-Schnittstelle ist hier noch nicht eingebaut. Ein gesendetes Paket
 bestätigt nicht, dass die Hardware gestartet ist.
+
+## Testgrenze für Live-Steuerung
+
+Der installierte Offline-Test protokolliert nach der Desktop-Bereitschaft
+`HAOS desktop capability preflight`: nativer/nested niri oder Cage,
+Desktop-Kennung, bekannte D-Bus-Dienste und angekündigte Portal-Fähigkeiten.
+Die Abfrage läuft ohne neue Freigabe und startet weder Aufnahme noch Eingaben.
+Ein laufender GNOME-Portalprozess beweist nicht, dass er für die konkrete
+Schnittstelle ausgewählt ist. Fehlende Fähigkeiten in einem nested
+Software-Gast müssen mit einer nativen Sitzung verglichen werden.
+
+Erst für einen echten Nachweis muss ein separat freigegebener Client in
+derselben Sitzung einen sich ändernden Bildschirmstream sehen und einen
+Mausklick und eine Tastatureingabe über die authentifizierte Verbindung
+auslösen. Die Eingaben müssen in einer sichtbaren Testanwendung nachweisbar
+sein. Nach dem Widerruf dürfen weder Eingaben noch Stream weiterlaufen.
+Der bestehende Viewer-Test überträgt zwei geänderte Anwendungsbilder über
+TLS, während seine Eingaben lokal erfolgen; das ist kein Nachweis für
+Fernsteuerung.

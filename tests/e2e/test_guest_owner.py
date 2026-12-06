@@ -569,3 +569,37 @@ def test_public_late_health_never_turns_a_failed_boot_green(tmp_path):
     assert result.returncode == 1
     assert result.stderr == ("guest assertions failed on boot 1; last phase: runtime-health; "
                              "health: connection-refused; late health: ready, 4s after timeout\n")
+
+
+def test_desktop_preflight_reports_capture_without_claiming_input():
+    witness = guest.desktop_session_report(
+        "cage cage -s something\nniri niri --config /private/path\n",
+        {"environment": "XDG_CURRENT_DESKTOP=HeraldOS\nSECRET=hunter\n",
+         "names": "org.freedesktop.portal.Desktop 3500\norg.gnome.Mutter.ScreenCast 900\n",
+         "input": "", "capture": "u 1"}.__getitem__)
+    assert witness == {
+        "mode": "niri-nested", "desktop": "heraldos", "portal": True,
+        "gnome_backend_active": False, "portal_monitor_capture": True,
+        "mutter_capture": True, "mutter_input": False,
+        "portal_keyboard": None, "portal_pointer": None, "portal_touch": None,
+    }
+
+
+@pytest.mark.parametrize("mask, expected", [("u 0", (False, False, False)),
+    ("u 3", (True, True, False)), ("u 4", (False, False, True)), ("u 4294967296", (None,) * 3)])
+def test_desktop_preflight_decodes_only_reported_bits(mask, expected):
+    witness = guest.desktop_session_report("niri niri --session --config a",
+        {"environment": "XDG_CURRENT_DESKTOP=niri\n", "names": "org.freedesktop.portal.Desktop 3500",
+         "input": mask, "capture": ""}.__getitem__)
+    assert witness["mode"] == "niri-session"
+    assert tuple(witness["portal_" + name] for name in ("keyboard", "pointer", "touch")) == expected
+
+
+def test_desktop_preflight_does_not_activate_missing_portal():
+    def unavailable(field):
+        assert field in ("environment", "names")
+        return ""
+    witness = guest.desktop_session_report("cage cage -s something\n", unavailable)
+    assert witness["mode"] == "cage"
+    assert witness["portal"] is False
+    assert witness["portal_pointer"] is None

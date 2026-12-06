@@ -145,6 +145,26 @@ for line in before_failure.splitlines():
         label = event['phase']
         if isinstance(label, str) and label in phases:
             phase = label
+# Capability-only observation. Strictly reconstruct bounded public fields
+# before printing; missing capabilities cannot pass a live-control test.
+for payload in re.findall(r'(?:^|: )HAOS_DESKTOP_PREFLIGHT=(\{[^\r\n]{1,700}\})\r?$', before_failure, re.M):
+    try:
+        observation = json.loads(payload)
+    except ValueError:
+        continue
+    masks = {'portal', 'gnome_backend_active', 'mutter_capture', 'mutter_input',
+             'portal_monitor_capture', 'portal_keyboard', 'portal_pointer', 'portal_touch'}
+    packages = {'niri', 'xdg-desktop-portal', 'xdg-desktop-portal-gnome', 'pipewire'}
+    if not isinstance(observation, dict) or set(observation) != masks | packages | {'mode', 'desktop'}:
+        continue
+    if observation['mode'] not in ('niri-session', 'niri-nested', 'cage', 'unknown') or observation['desktop'] not in ('heraldos', 'niri', 'unknown'):
+        continue
+    if any(v is not None and type(v) is not bool for v in (observation[k] for k in masks)):
+        continue
+    if any(v is not None and (not isinstance(v, str) or not re.fullmatch(r'[a-zA-Z0-9._+~-]{1,48}', v))
+           for v in (observation[k] for k in packages)):
+        continue
+    print(f'HAOS desktop capability preflight boot {stage}: {json.dumps(observation, sort_keys=True)}', flush=True)
 if failed:
     setup_codes = {
         'HAOS-SETUP-FAILED', 'HAOS-PROFILE-WRITE', 'HAOS-PROFILE-NAME', 'HAOS-PROFILE-ROOT',
