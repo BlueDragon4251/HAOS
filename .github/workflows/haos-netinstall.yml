@@ -52,6 +52,57 @@ jobs:
           /tmp/haos-ci-venv/bin/python -m pip install pytest
           /tmp/haos-ci-venv/bin/python -m pytest -q linux/haos/tests/test_private_netinstall.py linux/haos/tests/test_dual_channel_install.py
           node linux/haos/tests/desktop-network-policy.test.cjs
+  dev-build-only:
+    needs: verify
+    # Deliberate operator trigger for a source-aligned rebuild. The separate
+    # dual-channel workflow builds the authenticated Netinstall ISO on this
+    # same push. Neither run publishes artifacts or moves a registry tag.
+    if: github.event_name == 'push' && github.event.head_commit.message == 'Build the HAOS Netinstall and dev candidates without publishing'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Free disk space on the disposable GitHub runner
+        run: |
+          set -euo pipefail
+          for path in /usr/share/dotnet /usr/local/lib/android /opt/ghc; do
+            if [[ -d "$path" ]]; then sudo rm -rf -- "$path"; fi
+          done
+          df -h /
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build the pinned HAOS shell
+        run: |
+          set -euo pipefail
+          npm run sync-upstream
+          npm ci
+          npm run dist:linux --workspace apps/desktop -- --x64
+          cp apps/desktop/release/herald-os-*-linux-x64.tar.gz herald-os-linux.tar.gz
+      - name: Build the Fedora 44 bootc runtime
+        run: |
+          set -euo pipefail
+          sudo podman build -f linux/image/Containerfile \
+            --build-arg SHELL_TARBALL=herald-os-linux.tar.gz -t localhost/haos:dev-candidate .
+          sudo podman run --rm localhost/haos:dev-candidate bash -euo pipefail -c '
+            rpm -q iwlwifi-mvm-firmware iwlwifi-mld-firmware iwlbluetooth-firmware alsa-sof-firmware
+            files="$(rpm -ql iwlwifi-mvm-firmware)"
+            grep -E "/iwlwifi-so-a0-gf-a0-89\\.ucode(\\.xz)?$" <<< "$files"
+            bootc container lint
+          '
+      - name: Record validated local image identity
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          image_id="$(sudo podman image inspect --format '{{.Id}}' localhost/haos:dev-candidate)"
+          [[ "$image_id" =~ ^(sha256:)?[0-9a-f]{64}$ ]]
+          echo "HAOS development container built and checked for source $GITHUB_SHA."
+          echo 'Local to this job; no GHCR tag was changed and no binary was uploaded.'
   netinstall:
     needs: verify
     if: github.event_name == 'workflow_dispatch' && inputs.publish_development
