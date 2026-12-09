@@ -843,7 +843,23 @@ def force_nested_compositor_for_fixture():
     config.write_text(nested_fixture_config(config.read_text()))
 
 
-def installed_desktop_diagnostic(*, require_nested=False):
+def emit_installed_input_fixture():
+    require_disposable_guest()
+    program = ROOT / "haos_input_fixture.py"
+    info = program.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise PermissionError("unexpected input fixture metadata")
+    response = subprocess.run(["/usr/sbin/runuser", "-u", "hermes", "--", "/usr/bin/python3", "-I", str(program)],
+                              capture_output=True, timeout=100, check=False, text=True)
+    # Forward one bounded receipt; the CI parser independently validates the
+    # shape and enums before exposing anything in the Actions log.
+    line = re.fullmatch(r"HAOS_INPUT_FIXTURE=\{[^\r\n]{1,450}\}\n?", response.stdout)
+    if response.returncode != 0 or not line:
+        raise RuntimeError("local input fixture did not produce its receipt")
+    print(line[0].rstrip("\n"), flush=True)
+
+
+def installed_desktop_diagnostic(*, require_nested=False, input_fixture=False):
     require_disposable_guest()
     account = pwd.getpwnam("hermes")
     uid = account.pw_uid
@@ -859,13 +875,16 @@ def installed_desktop_diagnostic(*, require_nested=False):
             report = {"schema": 1, "last": last, "ever": ever, "wrapper": desktop_wrapper_observation(account)}
             print("HAOS_DESKTOP_PREREQUISITES=" + json.dumps(report, separators=(",", ":")), flush=True)
             if ready:
+                if input_fixture:
+                    emit_installed_input_fixture()
+                    return "input-observed"
                 emit_desktop_preflight()
                 return "preflight-recorded"
             return "prerequisites-missing"
         time.sleep(1)
 
 
-def main(*, desktop_diagnostic=False, force_nested=False):
+def main(*, desktop_diagnostic=False, force_nested=False, input_fixture=False):
     require_disposable_guest()
     progress("device-identity")
     devices = json.loads(subprocess.check_output(["lsblk", "-J", "-o", "PATH,UUID,SERIAL"], text=True))["blockdevices"]
@@ -888,7 +907,8 @@ def main(*, desktop_diagnostic=False, force_nested=False):
         force_nested_compositor_for_fixture()
     installed_owner_proof = verify_installed_owner_setup(first_boot=not stamp.exists())
     if desktop_diagnostic:
-        outcome = (installed_desktop_diagnostic(require_nested=True) if force_nested
+        outcome = (installed_desktop_diagnostic(require_nested=True, input_fixture=True) if input_fixture
+                   else installed_desktop_diagnostic(require_nested=True) if force_nested
                    else installed_desktop_diagnostic())
         print(f"HAOS_DESKTOP_DIAGNOSTIC={outcome}", flush=True)
         run("systemctl", "poweroff")
@@ -1260,9 +1280,11 @@ def theme_failure_report(output):
 if __name__ == "__main__":
     try:
         flags = sys.argv[1:]
-        if flags not in ([], ["--desktop-diagnostic"], ["--desktop-diagnostic", "--force-nested"]):
+        if flags not in ([], ["--desktop-diagnostic"], ["--desktop-diagnostic", "--force-nested"],
+                         ["--desktop-diagnostic", "--force-nested", "--input-fixture"]):
             raise ValueError("unrecognized disposable guest test mode")
-        main(desktop_diagnostic=bool(flags), force_nested="--force-nested" in flags)
+        main(desktop_diagnostic=bool(flags), force_nested="--force-nested" in flags,
+             input_fixture="--input-fixture" in flags)
     except BaseException:
         import traceback
         traceback.print_exc()

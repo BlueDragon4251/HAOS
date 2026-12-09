@@ -6,7 +6,7 @@ HAOS_TEST_ISO="$(realpath "${1:?usage: test-haos-iso.sh <development.iso> <evide
 HAOS_TEST_EVIDENCE="$(realpath -m "${2:?an evidence directory is required}")"
 HAOS_TEST_GUEST_PROBE="$(realpath "${3:-$HAOS_TEST_REPO/tests/e2e/haos_guest.py}")"
 HAOS_TEST_LANE="${HAOS_TEST_LANE:-full}"
-case "$HAOS_TEST_LANE" in full|desktop|desktop-nested) ;; *) echo "Invalid VM test lane" >&2; exit 1 ;; esac
+case "$HAOS_TEST_LANE" in full|desktop|desktop-nested|desktop-input) ;; *) echo "Invalid VM test lane" >&2; exit 1 ;; esac
 [[ -f "$HAOS_TEST_ISO" && ! -b "$HAOS_TEST_ISO" ]] || { echo "ISO must be a regular file" >&2; exit 1; }
 [[ -f "$HAOS_TEST_GUEST_PROBE" && ! -b "$HAOS_TEST_GUEST_PROBE" ]] || { echo "Guest probe must be a regular file" >&2; exit 1; }
 mkdir -p "$HAOS_TEST_EVIDENCE"
@@ -73,7 +73,12 @@ ln -s /etc/systemd/system/haos-acceptance.service /etc/systemd/system/multi-user
 KS
 if [[ "$HAOS_TEST_LANE" != full ]]; then
   guest_args=" --desktop-diagnostic"
-  if [[ "$HAOS_TEST_LANE" == desktop-nested ]]; then guest_args+=" --force-nested"; fi
+  if [[ "$HAOS_TEST_LANE" == desktop-nested || "$HAOS_TEST_LANE" == desktop-input ]]; then guest_args+=" --force-nested"; fi
+  if [[ "$HAOS_TEST_LANE" == desktop-input ]]; then
+    guest_args+=" --input-fixture"
+    cp "$HAOS_TEST_REPO/tests/e2e/haos_input_fixture.py" .
+    sed -i '/^touch \/var\/lib\/haos-acceptance\/disposable-ci-guest$/a\curl --fail --retry 3 http://10.0.2.2:8000/haos_input_fixture.py -o /var/lib/haos-acceptance/haos_input_fixture.py' ks.cfg
+  fi
   sed -i '/^ExecStart=\/usr\/bin\/python3 \/var\/lib\/haos-acceptance\/haos_guest\.py$/s/$/'"$guest_args"'/' ks.cfg
   grep -Fxq "ExecStart=/usr/bin/python3 /var/lib/haos-acceptance/haos_guest.py$guest_args" ks.cfg
 fi
@@ -245,7 +250,7 @@ if failed:
             lifespan, t30, t90, t150 = startup[-1]
             suffix += f'; lifespan={lifespan} samples-30/90/150={t30}/{t90}/{t150}'
     raise SystemExit(f'guest assertions failed on boot {stage}; last phase: {phase}{suffix}')
-if lane in ('desktop', 'desktop-nested'):
+if lane in ('desktop', 'desktop-nested', 'desktop-input'):
     if 'HAOS_ACCEPTANCE_JSON=' in serial:
         raise SystemExit('Full acceptance receipt is not valid in the desktop diagnostic lane.')
     candidates = re.findall(r'(?:^|: )HAOS_DESKTOP_PREREQUISITES=(\{[^\r\n]{1,700}\})\r?$', serial, re.M)
@@ -280,11 +285,34 @@ if lane in ('desktop', 'desktop-nested'):
                 'unobserved', 'cage-requested', 'nested-requested', 'config-render-failed', 'niri-requested')):
         raise SystemExit('Unrecognized desktop prerequisites receipt.')
     print('HAOS desktop prerequisites: ' + json.dumps(prerequisites, sort_keys=True), flush=True)
-    diagnostics = re.findall(r'(?:^|: )HAOS_DESKTOP_DIAGNOSTIC=(preflight-recorded|prerequisites-missing)\r?$', serial, re.M)
+    diagnostics = re.findall(r'(?:^|: )HAOS_DESKTOP_DIAGNOSTIC=(preflight-recorded|prerequisites-missing|input-observed)\r?$', serial, re.M)
     if stage != 1 or len(diagnostics) != 1:
         raise SystemExit('Missing or ambiguous installed desktop diagnostic receipt.')
     print('HAOS installed desktop diagnostic: ' + diagnostics[0], flush=True)
     ready = prerequisites['last']
+    if lane == 'desktop-input':
+        if (diagnostics[0] != 'input-observed' or ready['session'] != 'niri-nested'
+                or ready['manager'] != 'ok' or ready['socket'] != 'one'
+                or ready['ipc'] != 'ok' or ready['output'] != 'active'):
+            raise SystemExit('The installed client fixture did not reach a usable nested desktop.')
+        samples = re.findall(r'(?:^|: )HAOS_INPUT_FIXTURE=(\{[^\r\n]{1,450}\})\r?$', serial, re.M)
+        if len(samples) != 1:
+            raise SystemExit('Missing or ambiguous installed client receipt.')
+        try:
+            input_report = json.loads(samples[0])
+        except ValueError:
+            raise SystemExit('Invalid client fixture receipt.') from None
+        flags = {'capture_protocol', 'pointer_protocol', 'keyboard_protocol', 'frame', 'click', 'typed', 'changed_frame'}
+        stages = ('session', 'registry', 'target', 'server', 'rfb', 'capture', 'click', 'type', 'changed-frame', 'complete')
+        if (not isinstance(input_report, dict) or set(input_report) != flags | {'stage'}
+                or input_report['stage'] not in stages or any(type(input_report[key]) is not bool for key in flags)):
+            raise SystemExit('Unrecognized client fixture receipt.')
+        print('HAOS installed client input: ' + json.dumps(input_report, sort_keys=True), flush=True)
+        if input_report['stage'] != 'complete' or not all(input_report[key] for key in flags):
+            raise SystemExit('The installed client fixture did not prove frame, click and typed text.')
+        receipt = {'lane': lane, 'stage': 1, 'input': input_report, 'prerequisites': prerequisites}
+        (output / 'desktop-input.json').write_text(json.dumps(receipt, indent=2) + '\n')
+        raise SystemExit(0)
     if (diagnostics[0] != 'preflight-recorded' or desktop_report is None
             or ready['session'] not in ('niri-native', 'niri-nested') or ready['manager'] != 'ok'
             or ready['socket'] != 'one' or ready['ipc'] != 'ok' or ready['output'] != 'active'
