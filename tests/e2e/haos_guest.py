@@ -702,7 +702,60 @@ def emit_desktop_preflight():
     print("HAOS_DESKTOP_PREFLIGHT=" + json.dumps(report, separators=(",", ":")), flush=True)
 
 
-def main():
+def niri_active_output(payload):
+    if not payload or len(payload) > 65536:
+        return False
+    try:
+        outputs = json.loads(payload)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(outputs, dict) and any(
+        isinstance(output, dict)
+        and type(output.get("current_mode")) is int
+        and isinstance(output.get("modes"), list)
+        and 0 <= output["current_mode"] < len(output["modes"])
+        for output in outputs.values()
+    )
+
+
+def observer_desktop_ready(uid, runtime):
+    """Check only the marked guest observer's bus and compositor, not Hermes."""
+    try:
+        info = runtime.lstat()
+        if info.st_uid != uid or not stat.S_ISDIR(info.st_mode):
+            return False
+        bus = (runtime / "bus").lstat()
+        if bus.st_uid != uid or not stat.S_ISSOCK(bus.st_mode):
+            return False
+        sockets = [path for path in runtime.glob("niri.*.sock")
+                   if (info := path.lstat()).st_uid == uid and stat.S_ISSOCK(info.st_mode)]
+        if len(sockets) != 1:
+            return False
+        env = {"PATH": "/usr/sbin:/usr/bin", "LANG": "C", "XDG_RUNTIME_DIR": str(runtime),
+               "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus", "NIRI_SOCKET": str(sockets[0])}
+        user = ["/usr/sbin/runuser", "-u", "hermes", "--"]
+        for argv in (["/usr/bin/systemctl", "--user", "show-environment"],
+                     ["/usr/bin/niri", "msg", "--json", "outputs"]):
+            result = subprocess.run(user + argv, env=env, capture_output=True, timeout=3,
+                                    check=True, text=True)
+        return niri_active_output(result.stdout)
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return False
+
+
+def installed_desktop_diagnostic():
+    require_disposable_guest()
+    uid = pwd.getpwnam("hermes").pw_uid
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        if observer_desktop_ready(uid, Path(f"/run/user/{uid}")):
+            emit_desktop_preflight()
+            return "preflight-recorded"
+        time.sleep(1)
+    return "prerequisites-missing"
+
+
+def main(*, desktop_diagnostic=False):
     require_disposable_guest()
     progress("device-identity")
     devices = json.loads(subprocess.check_output(["lsblk", "-J", "-o", "PATH,UUID,SERIAL"], text=True))["blockdevices"]
@@ -720,6 +773,11 @@ def main():
         assert_installed_setup_gate("setup")
         assert not active("greetd.service"), "greetd opened before owner enrollment"
     installed_owner_proof = verify_installed_owner_setup(first_boot=not stamp.exists())
+    if desktop_diagnostic:
+        outcome = installed_desktop_diagnostic()
+        print(f"HAOS_DESKTOP_DIAGNOSTIC={outcome}", flush=True)
+        run("systemctl", "poweroff")
+        return
     verify_runtime_readiness()
     emit_desktop_preflight()
     progress("observer-boundaries")
@@ -1086,7 +1144,8 @@ def theme_failure_report(output):
 
 if __name__ == "__main__":
     try:
-        main()
+        assert sys.argv[1:] in ([], ["--desktop-diagnostic"])
+        main(desktop_diagnostic=sys.argv[1:] == ["--desktop-diagnostic"])
     except BaseException:
         import traceback
         traceback.print_exc()

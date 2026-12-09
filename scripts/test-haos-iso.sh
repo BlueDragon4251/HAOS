@@ -5,6 +5,8 @@ HAOS_TEST_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HAOS_TEST_ISO="$(realpath "${1:?usage: test-haos-iso.sh <development.iso> <evidence-directory>}")"
 HAOS_TEST_EVIDENCE="$(realpath -m "${2:?an evidence directory is required}")"
 HAOS_TEST_GUEST_PROBE="$(realpath "${3:-$HAOS_TEST_REPO/tests/e2e/haos_guest.py}")"
+HAOS_TEST_LANE="${HAOS_TEST_LANE:-full}"
+case "$HAOS_TEST_LANE" in full|desktop) ;; *) echo "Invalid VM test lane" >&2; exit 1 ;; esac
 [[ -f "$HAOS_TEST_ISO" && ! -b "$HAOS_TEST_ISO" ]] || { echo "ISO must be a regular file" >&2; exit 1; }
 [[ -f "$HAOS_TEST_GUEST_PROBE" && ! -b "$HAOS_TEST_GUEST_PROBE" ]] || { echo "Guest probe must be a regular file" >&2; exit 1; }
 mkdir -p "$HAOS_TEST_EVIDENCE"
@@ -69,6 +71,10 @@ mkdir -p /etc/systemd/system/multi-user.target.wants
 ln -s /etc/systemd/system/haos-acceptance.service /etc/systemd/system/multi-user.target.wants/haos-acceptance.service
 %end
 KS
+if [[ "$HAOS_TEST_LANE" == desktop ]]; then
+  sed -i '/^ExecStart=\/usr\/bin\/python3 \/var\/lib\/haos-acceptance\/haos_guest\.py$/s/$/ --desktop-diagnostic/' ks.cfg
+  grep -Fxq 'ExecStart=/usr/bin/python3 /var/lib/haos-acceptance/haos_guest.py --desktop-diagnostic' ks.cfg
+fi
 cp ks.cfg "$HAOS_TEST_EVIDENCE/kickstart.cfg"
 cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
 qemu-img create -f qcow2 system.qcow2 40G
@@ -101,7 +107,9 @@ done
 mkfs.ext4 -F -U 42514251-0000-4000-8000-000000000001 data-a.raw >/dev/null
 mkfs.ext4 -F -U 42514251-0000-4000-8000-000000000002 data-b.raw >/dev/null
 mkfs.ext4 -F -U 42514251-0000-4000-8000-000000000003 data-c.raw >/dev/null
-for stage in 1 2; do
+HAOS_TEST_STAGES=(1 2)
+if [[ "$HAOS_TEST_LANE" == desktop ]]; then HAOS_TEST_STAGES=(1); fi
+for stage in "${HAOS_TEST_STAGES[@]}"; do
   # The removable fixture exists on boot 1 and is physically absent from boot
   # 2's VM topology. Never detach a live host device or discard its backing file.
   HAOS_TEST_REMOVABLE=()
@@ -113,10 +121,11 @@ for stage in 1 2; do
     -drive file=data-a.raw,format=raw,if=none,id=data-a -device virtio-blk-pci,drive=data-a,serial=HAOS-CI-DATA-A \
     -drive file=data-b.raw,format=raw,if=none,id=data-b -device virtio-blk-pci,drive=data-b,serial=HAOS-CI-DATA-B \
     "${HAOS_TEST_REMOVABLE[@]}"
-  python3 - "$HAOS_TEST_EVIDENCE/boot-$stage.log" "$stage" "$HAOS_TEST_EVIDENCE" <<'PY'
+  python3 - "$HAOS_TEST_EVIDENCE/boot-$stage.log" "$stage" "$HAOS_TEST_EVIDENCE" "$HAOS_TEST_LANE" <<'PY'
 import json, re, sys
 from pathlib import Path
 log, stage, output = Path(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3])
+lane = sys.argv[4] if len(sys.argv) > 4 else "full"
 serial = log.read_text(errors='replace')
 # Only print fixed identifiers; never send raw guest serial, exception
 # messages, or captured console output to public GitHub logs.
@@ -147,6 +156,7 @@ for line in before_failure.splitlines():
             phase = label
 # Capability-only observation. Strictly reconstruct bounded public fields
 # before printing; missing capabilities cannot pass a live-control test.
+desktop_report = None
 for payload in re.findall(r'(?:^|: )HAOS_DESKTOP_PREFLIGHT=(\{[^\r\n]{1,1400}\})\r?$', before_failure, re.M):
     try:
         observation = json.loads(payload)
@@ -182,6 +192,7 @@ for payload in re.findall(r'(?:^|: )HAOS_DESKTOP_PREFLIGHT=(\{[^\r\n]{1,1400}\})
     if any(v is not None and (not isinstance(v, str) or not re.fullmatch(r'[a-zA-Z0-9._+~-]{1,48}', v))
            for v in (observation[k] for k in packages)):
         continue
+    desktop_report = observation
     print(f'HAOS desktop capability preflight boot {stage}: {json.dumps(observation, sort_keys=True)}', flush=True)
 if failed:
     setup_codes = {
@@ -232,6 +243,18 @@ if failed:
             lifespan, t30, t90, t150 = startup[-1]
             suffix += f'; lifespan={lifespan} samples-30/90/150={t30}/{t90}/{t150}'
     raise SystemExit(f'guest assertions failed on boot {stage}; last phase: {phase}{suffix}')
+if lane == 'desktop':
+    if 'HAOS_ACCEPTANCE_JSON=' in serial:
+        raise SystemExit('Full acceptance receipt is not valid in the desktop diagnostic lane.')
+    diagnostics = re.findall(r'(?:^|: )HAOS_DESKTOP_DIAGNOSTIC=(preflight-recorded|prerequisites-missing)\r?$', serial, re.M)
+    if stage != 1 or len(diagnostics) != 1:
+        raise SystemExit('Missing or ambiguous installed desktop diagnostic receipt.')
+    print('HAOS installed desktop diagnostic: ' + diagnostics[0], flush=True)
+    if diagnostics[0] != 'preflight-recorded' or desktop_report is None:
+        raise SystemExit('The installed desktop diagnostic did not measure the portal.')
+    receipt = {'lane': 'desktop', 'stage': 1, 'preflight': desktop_report}
+    (output / 'desktop-diagnostic.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    raise SystemExit(0)
 reports = re.findall(r'HAOS_ACCEPTANCE_JSON=(\{[^\r\n]+\})', serial)
 if not reports:
     raise SystemExit(f'no guest acceptance receipt on boot {stage}; last phase: {phase}')

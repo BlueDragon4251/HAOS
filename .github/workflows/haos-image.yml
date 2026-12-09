@@ -184,27 +184,12 @@ jobs:
               2>&1 | tee "$log"
           }
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/agent/haos-foundation ]]; then
-            # Temporary no-upload comparison: both linux/amd64 manifests match
-            # the config and layers in the Dec 9 and Dec 6 job logs respectively.
-            current=quay.io/centos-bootc/bootc-image-builder@sha256:f37d62fbfa007ef8f072610f9c7ddf6a06fa4d7a2991187cd943743b7e3e832e
-            previous=quay.io/centos-bootc/bootc-image-builder@sha256:851523884a476a8131415c07084bd73d8d7d9ed084e3d3faf210feda59b64332
-            image_id="$(sudo podman image inspect --format '{{.Id}}' localhost/haos:ci)"
-            if build_iso "$current" ./output evidence/iso-build.log; then
-              echo 'ISO comparison: the Dec 9 builder succeeded; no alternate needed.'
-            elif grep -Fq 'error reading from file sha256:0179df0fadb4de141ec94d765a539cf4ebfaf986de19b7a81850a1ed324d290c' evidence/iso-build.log; then
-              test "$image_id" = "$(sudo podman image inspect --format '{{.Id}}' localhost/haos:ci)"
-              mv evidence/iso-build.log evidence/iso-build-current.log
-              echo 'ISO comparison: reproduced the RPM read error; trying the Dec 6 builder with the same HAOS image.'
-              iso_output=./output-previous
-              build_iso "$previous" "$iso_output" evidence/iso-build.log
-              echo 'ISO comparison: the Dec 6 builder completed the ISO.'
-            else
-              echo 'ISO comparison: failed for a different reason; no alternate attempted.'
-              exit 1
-            fi
+            # Keep the no-upload desktop diagnostic on the verified Dec 6 builder.
+            builder=quay.io/centos-bootc/bootc-image-builder@sha256:851523884a476a8131415c07084bd73d8d7d9ed084e3d3faf210feda59b64332
           else
-            build_iso quay.io/centos-bootc/bootc-image-builder:latest ./output evidence/iso-build.log
+            builder=quay.io/centos-bootc/bootc-image-builder:latest
           fi
+          build_iso "$builder" "$iso_output" evidence/iso-build.log
           sudo chown -R "$(id -u):$(id -g)" "$iso_output"
           mv "$iso_output/bootiso/install.iso" evidence/haos-x86_64-development.iso
           (cd evidence && sha256sum haos-x86_64-development.iso > SHA256SUMS)
@@ -237,7 +222,17 @@ jobs:
             sudo setfacl -m "u:$(id -un):rw" /dev/kvm || echo 'KVM ACL unavailable; the harness will probe TCG'
           fi
           df -h /
+      - name: Measure installed desktop capability without requiring Hermes HTTP
+        if: github.event_name == 'push' && github.ref == 'refs/heads/agent/haos-foundation'
+        env:
+          HAOS_TEST_LANE: desktop
+        run: |
+          set -euo pipefail
+          bash scripts/test-haos-iso.sh evidence/haos-x86_64-development.iso desktop-evidence
+          test -s desktop-evidence/desktop-diagnostic.json
+          echo 'Installed desktop diagnostic recorded; full boot and phone input were not tested.'
       - name: Install, enforce multi-disk boundaries and verify both boots
+        if: github.event_name != 'push' || github.ref != 'refs/heads/agent/haos-foundation'
         run: |
           set -euo pipefail
           bash scripts/test-haos-iso.sh evidence/haos-x86_64-development.iso vm-evidence

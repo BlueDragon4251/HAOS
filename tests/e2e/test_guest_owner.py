@@ -688,3 +688,66 @@ def test_portal_dependency_classification_is_exact_and_bounded():
     assert guest.portal_job_outcome(1, "A dependency job for xdg-desktop-portal.service failed.") == "dependency"
     assert guest.portal_job_outcome(1, "A dependency job for unrelated.service failed.") == "failed"
     assert guest.portal_job_outcome(0, "") == "started"
+
+
+@pytest.mark.parametrize("payload,ready", [
+    ('{"Virtual-1":{"current_mode":0,"modes":[{}]}}', True),
+    ('{"Virtual-1":{"current_mode":null,"modes":[{}]}}', False),
+    ('{"Virtual-1":{"current_mode":1,"modes":[{}]}}', False),
+    ('{"Virtual-1":{"current_mode":true,"modes":[{}]}}', False),
+    ("{}", False), ("[]", False), ("unparseable", False),
+])
+def test_desktop_requires_active_niri_output(payload, ready):
+    assert guest.niri_active_output(payload) is ready
+
+
+def test_desktop_diagnostic_uses_installed_setup_but_not_hermes_health(monkeypatch, tmp_path, capsys):
+    import json
+    called = []
+    monkeypatch.setattr(guest, "ROOT", tmp_path)
+    monkeypatch.setattr(guest, "require_disposable_guest", lambda: None)
+    monkeypatch.setattr(guest, "progress", lambda phase: None)
+    monkeypatch.setattr(guest.subprocess, "check_output", lambda *args, **kwargs: json.dumps({
+        "blockdevices": [{"uuid": uuid, "serial": f"HAOS-CI-DATA-{letter}"}
+                         for uuid, letter in ((guest.A, "A"), (guest.B, "B"), (guest.C, "C"))]
+    }))
+    monkeypatch.setattr(guest, "assert_installed_setup_gate", lambda mode: called.append(mode))
+    monkeypatch.setattr(guest, "active", lambda name: False)
+    monkeypatch.setattr(guest, "verify_installed_owner_setup", lambda first_boot: called.append(first_boot))
+    monkeypatch.setattr(guest, "installed_desktop_diagnostic", lambda: "preflight-recorded")
+    monkeypatch.setattr(guest, "verify_runtime_readiness", lambda: pytest.fail("unexpected full boot check"))
+    monkeypatch.setattr(guest, "run", lambda *args: called.append(args))
+    guest.main(desktop_diagnostic=True)
+    assert called == ["setup", True, ("systemctl", "poweroff")]
+    output = capsys.readouterr().out
+    assert "HAOS_DESKTOP_DIAGNOSTIC=preflight-recorded" in output
+    assert "HAOS_ACCEPTANCE_JSON=" not in output
+    with pytest.raises(pytest.fail.Exception, match="unexpected full boot check"):
+        guest.main()
+
+
+def test_desktop_requires_unambiguous_user_owned_socket(monkeypatch, tmp_path):
+    one = tmp_path / "niri.wayland-1.11.sock"
+    two = tmp_path / "niri.wayland-1.12.sock"
+    bus = tmp_path / "bus"
+    for path in (one, bus, tmp_path / "niri.non-socket.sock"):
+        path.touch()
+    real_lstat = Path.lstat
+    def lstat(path):
+        actual = real_lstat(path)
+        if path in {one, two, bus}:
+            return SimpleNamespace(st_uid=actual.st_uid, st_mode=stat.S_IFSOCK)
+        return actual
+    seen = []
+    def execute(args, **kwargs):
+        seen.append(args[-1])
+        assert args[:4] == ["/usr/sbin/runuser", "-u", "hermes", "--"]
+        assert kwargs["env"]["NIRI_SOCKET"] == str(one)
+        return subprocess.CompletedProcess(args, 0, '{"out":{"current_mode":0,"modes":[{}]}}')
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(guest.subprocess, "run", execute)
+    assert guest.observer_desktop_ready(os.getuid(), tmp_path)
+    assert seen == ["show-environment", "outputs"]
+    two.touch()
+    assert not guest.observer_desktop_ready(os.getuid(), tmp_path)
+    assert len(seen) == 2
