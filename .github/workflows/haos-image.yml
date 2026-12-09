@@ -172,14 +172,41 @@ jobs:
       - name: Build the UEFI x86_64 installer ISO from the local image
         run: |
           set -euo pipefail
-          mkdir -p output
-          sudo podman run --rm --privileged --pull=newer --security-opt label=type:unconfined_t \
-            -v ./output:/output -v ./linux/image/iso.toml:/config.toml:ro \
-            -v /var/lib/containers/storage:/var/lib/containers/storage \
-            quay.io/centos-bootc/bootc-image-builder:latest --type anaconda-iso --rootfs btrfs --local localhost/haos:ci \
-            2>&1 | tee evidence/iso-build.log
-          sudo chown -R "$(id -u):$(id -g)" output
-          mv output/bootiso/install.iso evidence/haos-x86_64-development.iso
+          iso_output=./output
+          build_iso() {
+            local builder="$1" out="$2" log="$3"
+            mkdir -p "$out"
+            # Each invocation uses a fresh container-local osbuild store.
+            sudo podman run --rm --privileged --pull=newer --security-opt label=type:unconfined_t \
+              -v "$out:/output" -v ./linux/image/iso.toml:/config.toml:ro \
+              -v /var/lib/containers/storage:/var/lib/containers/storage \
+              "$builder" --type anaconda-iso --rootfs btrfs --local localhost/haos:ci \
+              2>&1 | tee "$log"
+          }
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/agent/haos-foundation ]]; then
+            # Temporary no-upload comparison: both linux/amd64 manifests match
+            # the config and layers in the Dec 9 and Dec 6 job logs respectively.
+            current=quay.io/centos-bootc/bootc-image-builder@sha256:f37d62fbfa007ef8f072610f9c7ddf6a06fa4d7a2991187cd943743b7e3e832e
+            previous=quay.io/centos-bootc/bootc-image-builder@sha256:851523884a476a8131415c07084bd73d8d7d9ed084e3d3faf210feda59b64332
+            image_id="$(sudo podman image inspect --format '{{.Id}}' localhost/haos:ci)"
+            if build_iso "$current" ./output evidence/iso-build.log; then
+              echo 'ISO comparison: the Dec 9 builder succeeded; no alternate needed.'
+            elif grep -Fq 'error reading from file sha256:0179df0fadb4de141ec94d765a539cf4ebfaf986de19b7a81850a1ed324d290c' evidence/iso-build.log; then
+              test "$image_id" = "$(sudo podman image inspect --format '{{.Id}}' localhost/haos:ci)"
+              mv evidence/iso-build.log evidence/iso-build-current.log
+              echo 'ISO comparison: reproduced the RPM read error; trying the Dec 6 builder with the same HAOS image.'
+              iso_output=./output-previous
+              build_iso "$previous" "$iso_output" evidence/iso-build.log
+              echo 'ISO comparison: the Dec 6 builder completed the ISO.'
+            else
+              echo 'ISO comparison: failed for a different reason; no alternate attempted.'
+              exit 1
+            fi
+          else
+            build_iso quay.io/centos-bootc/bootc-image-builder:latest ./output evidence/iso-build.log
+          fi
+          sudo chown -R "$(id -u):$(id -g)" "$iso_output"
+          mv "$iso_output/bootiso/install.iso" evidence/haos-x86_64-development.iso
           (cd evidence && sha256sum haos-x86_64-development.iso > SHA256SUMS)
           cat evidence/SHA256SUMS
           python3 - <<'PY'
