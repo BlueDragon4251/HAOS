@@ -36,6 +36,9 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.repository == 'BlueDragon4251/HAOS' && github.event_name == 'push' && github.event.head_commit.message == 'Publish the approved HAOS Netinstall ISO artifact once' && '9db0c3eea1d83009d175c2b3070b115373a7cb3e' || github.sha }}
       - name: Validate scripts
         run: |
           set -euo pipefail
@@ -83,7 +86,7 @@ jobs:
           (cd output && sha256sum haos-dual-channel-x86_64.iso > SHA256SUMS && sha256sum -c SHA256SUMS)
           ls -lh output/haos-dual-channel-x86_64.iso
           printf 'source_commit=%s\nartifact_kind=dual-channel-iso\nproduction_release=false\n' \
-            "$GITHUB_SHA" > output/BUILD-IDENTITY.txt
+            "$(git rev-parse HEAD)" > output/BUILD-IDENTITY.txt
       - name: Inspect ISO filesystem
         run: |
           set -euo pipefail
@@ -187,3 +190,15 @@ jobs:
             output/dracut-modules.txt
             output/BUILD-IDENTITY.txt
           retention-days: 14
+      # One owner-approved public handoff; do not upload logs or a runtime image.
+      - name: Upload the approved Netinstall ISO and checksum
+        if: success() && github.repository == 'BlueDragon4251/HAOS' && github.event_name == 'push' && github.event.head_commit.message == 'Publish the approved HAOS Netinstall ISO artifact once'
+        uses: actions/upload-artifact@v4
+        with:
+          name: haos-netinstall-9db0c3eea1d8
+          path: |
+            output/haos-dual-channel-x86_64.iso
+            output/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
