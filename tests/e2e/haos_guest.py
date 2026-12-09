@@ -542,37 +542,87 @@ def desktop_session_report(processes, query):
     }
 
 
+PORTAL_UNIT = "xdg-desktop-portal.service"
+GRAPHICAL_TARGET = "graphical-session.target"
+SESSION_FIXTURE = "haos-ci-portal-session.service"
+UNIT_STATES = {"active", "inactive", "failed", "activating", "deactivating", "reloading"}
+
+
+def unit_fields(output):
+    return dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+
+
+def unit_active(output):
+    active = unit_fields(output).get("ActiveState")
+    return active if active in UNIT_STATES else "unknown"
+
+
+def portal_job_outcome(returncode, stderr):
+    if returncode == 0:
+        return "started"
+    # This is systemctl's C-locale job outcome, not the service's Result.
+    if f"A dependency job for {PORTAL_UNIT} failed." in stderr:
+        return "dependency"
+    return "failed"
+
+
 def desktop_activation_report(processes, query):
-    """Observe the stock portal, then try one local D-Bus activation if needed."""
+    """Compare two local portal start jobs, only after an observed dependency failure."""
     public_name = "org.freedesktop.portal.Desktop"
 
-    def names(text):
-        return {line.split()[0] for line in text.splitlines() if line.split()}
+    def owns(text):
+        return None if not text.strip() else any(
+            row.split() and row.split()[0] == public_name for row in text.splitlines())
 
-    def state(text):
-        fields = {}
-        for line in text.splitlines():
-            key, sep, value = line.partition("=")
-            if sep:
-                fields[key] = value
-        active = fields.get("ActiveState")
-        result = fields.get("Result")
-        return (active if active in {"active", "inactive", "failed", "activating", "deactivating", "reloading"} else "unknown",
-                result if result in {"success", "exit-code", "signal", "timeout", "resources", "dependency", "start-limit-hit", "protocol"} else "unknown")
+    def outcome(value):
+        return value if value in {"started", "dependency", "timeout", "failed"} else "failed"
 
-    initial = query("names")
-    active_before, _ = state(query("portal_unit"))
-    owned = None if not initial.strip() else public_name in names(initial)
-    activation = "not-attempted"
-    current = initial
+    current = query("names")
+    owned = owns(current)
+    before = query("portal_unit")
+    properties = unit_fields(before)
+    requisite = GRAPHICAL_TARGET in properties.get("Requisite", "").split()
+    part_of = GRAPHICAL_TARGET in properties.get("PartOf", "").split()
+    target_before = unit_active(query("target"))
+    activation = retry = "not-attempted"
+    target_during = target_cleanup = "not-checked"
+    helper = cleanup = "not-attempted"
     if owned is False:
-        response = query("activate").strip()
-        activation = {"u 1": "started", "u 2": "already-running"}.get(response, "failed")
+        activation = outcome(query("activate"))
         current = query("names")
-    active_after, result = state(query("portal_unit"))
-    report = desktop_session_report(processes, lambda field: current if field == "names" else query(field))
-    report.update(portal_initial=owned, portal_activation=activation, portal_unit_before=active_before,
-                  portal_unit_after=active_after, portal_unit_result=result)
+    # Keep the existing desktop, user bus and portal preferences fixed. The
+    # helper pulls in the otherwise passive target just as niri.service would.
+    if (requisite and part_of and target_before == "inactive"
+            and activation == "dependency" and owns(current) is False
+            and unit_active(query("target")) == "inactive"):
+        try:
+            helper = "started" if query("start_helper") == "ok" else "failed"
+            if helper == "started":
+                target_during = unit_active(query("target_wait_active"))
+                if target_during == "active":
+                    retry = outcome(query("activate"))
+                    current = query("names")
+            after = query("portal_unit")
+            report = desktop_session_report(
+                processes, lambda field: current if field == "names" else query(field))
+        finally:
+            # Never stop the shared target or any independently started unit.
+            cleanup = "stopped" if query("stop_helper") == "ok" else "failed"
+            target_cleanup = unit_active(query("target_wait_inactive"))
+    else:
+        after = query("portal_unit")
+        report = desktop_session_report(
+            processes, lambda field: current if field == "names" else query(field))
+    result = unit_fields(after).get("Result")
+    report.update(portal_initial=owned, portal_activation=activation, portal_retry=retry,
+                  portal_unit_before=unit_active(before), portal_unit_after=unit_active(after),
+                  portal_unit_result=result if result in {
+                      "success", "exit-code", "signal", "timeout", "resources", "dependency",
+                      "start-limit-hit", "protocol"} else "unknown",
+                  portal_requires_graphical=requisite if "Requisite" in properties else None,
+                  graphical_before=target_before, graphical_during=target_during,
+                  graphical_after_cleanup=target_cleanup, session_helper=helper,
+                  session_helper_cleanup=cleanup)
     return report
 
 
@@ -592,6 +642,19 @@ def emit_desktop_preflight():
             return ""
         return result.stdout[:65536]
 
+    userctl = ["/usr/bin/systemctl", "--user"]
+    userrun = ["/usr/sbin/runuser", "-u", "hermes", "--"]
+
+    def action(argv, timeout):
+        try:
+            result = subprocess.run(userrun + argv, env=env, capture_output=True,
+                                    timeout=timeout, text=True, errors="replace")
+        except subprocess.TimeoutExpired:
+            return "timeout"
+        except OSError:
+            return "failed"
+        return portal_job_outcome(result.returncode, result.stderr)
+
     queries = {
         "environment": ["/usr/bin/systemctl", "--user", "show-environment"],
         "names": ["/usr/bin/busctl", "--user", "--acquired", "--no-pager", "--no-legend", "list"],
@@ -601,17 +664,37 @@ def emit_desktop_preflight():
         "capture": ["/usr/bin/busctl", "--user", "--timeout=2s", "get-property",
                     "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
                     "org.freedesktop.portal.ScreenCast", "AvailableSourceTypes"],
-        "portal_unit": ["/usr/bin/systemctl", "--user", "show",
-                        "--property=ActiveState,Result", "xdg-desktop-portal.service"],
-        "activate": ["/usr/bin/busctl", "--user", "--timeout=8s", "call",
-                     "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-                     "StartServiceByName", "su", "org.freedesktop.portal.Desktop", "0"],
+        "portal_unit": userctl + ["show", "--property=ActiveState,Result,Requisite,PartOf", PORTAL_UNIT],
+        "target": userctl + ["show", "--property=ActiveState", GRAPHICAL_TARGET],
     }
+
+    def query(field):
+        if field == "activate":
+            return action(userctl + ["--job-mode=fail", "start", PORTAL_UNIT], 8)
+        if field == "start_helper":
+            # The helper is an unprivileged transient service with a hard expiry.
+            result = action(["/usr/bin/systemd-run", "--user", "--quiet", "--collect",
+                             f"--unit={SESSION_FIXTURE}", "--property=Type=exec",
+                             f"--property=BindsTo={GRAPHICAL_TARGET}",
+                             f"--property=Before={GRAPHICAL_TARGET}",
+                             "--property=RuntimeMaxSec=45s", "/usr/bin/sleep", "45"], 5)
+            return "ok" if result == "started" else ""
+        if field == "stop_helper":
+            result = action(userctl + ["--job-mode=fail", "stop", SESSION_FIXTURE], 5)
+            return "ok" if result == "started" else ""
+        if field in {"target_wait_active", "target_wait_inactive"}:
+            expected = "active" if field == "target_wait_active" else "inactive"
+            for _ in range(4):
+                value = bounded(queries["target"], user=True, timeout=1)
+                if unit_active(value) == expected:
+                    return value
+                time.sleep(0.25)
+            return value
+        return bounded(queries[field], user=True)
+
     # No desktop-sharing session, input, or consent prompt is created.
-    # A local portal activation is attempted only inside this disposable guest.
     report = desktop_activation_report(
-        bounded(["/usr/bin/ps", "-ww", "-u", str(uid), "-o", "comm=,args="]),
-        lambda field: bounded(queries[field], user=True, timeout=10 if field == "activate" else 3))
+        bounded(["/usr/bin/ps", "-ww", "-u", str(uid), "-o", "comm=,args="]), query)
     packages = ("niri", "xdg-desktop-portal", "xdg-desktop-portal-gnome", "pipewire")
     for package in packages:
         version = bounded(["/usr/bin/rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}", package]).strip()

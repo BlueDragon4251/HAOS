@@ -610,7 +610,7 @@ def test_desktop_activation_rechecks_names_and_masks_once():
     replies = {
         "names": iter(["org.gnome.Mutter.ScreenCast 123", "org.freedesktop.portal.Desktop 456"]),
         "portal_unit": iter(["ActiveState=inactive\nResult=success", "ActiveState=active\nResult=success"]),
-        "activate": iter(["u 1"]), "environment": iter(["XDG_CURRENT_DESKTOP=HeraldOS"]),
+        "activate": iter(["started"]), "target": iter(["ActiveState=active"]), "environment": iter(["XDG_CURRENT_DESKTOP=HeraldOS"]),
         "capture": iter(["u 1"]), "input": iter(["u 0"]),
     }
 
@@ -636,3 +636,55 @@ def test_desktop_activation_does_not_retry_without_bus_or_when_already_active(na
     assert report["portal_activation"] == "not-attempted"
     assert report["portal_initial"] is (True if names else None)
     assert report["portal_unit_result"] == "unknown"
+
+
+@pytest.mark.parametrize("initial_target, first_job, requisite, helper_works, during, expected_retry", [
+    ("inactive", "dependency", True, True, "active", "started"),
+    ("inactive", "dependency", True, True, "inactive", "not-attempted"),
+    ("inactive", "dependency", True, False, "active", "not-attempted"),
+    ("active", "dependency", True, True, "active", "not-attempted"),
+    ("inactive", "failed", True, True, "active", "not-attempted"),
+    ("inactive", "dependency", False, True, "active", "not-attempted"),
+])
+def test_graphical_session_comparison(initial_target, first_job, requisite, helper_works,
+                                      during, expected_retry):
+    calls = []
+
+    def query(field):
+        calls.append(field)
+        if field == "target":
+            return f"ActiveState={initial_target}"
+        if field == "portal_unit":
+            dependencies = "Requisite=graphical-session.target\nPartOf=graphical-session.target\n" if requisite else ""
+            return dependencies + "ActiveState=inactive\nResult=success"
+        if field == "names":
+            return ("org.freedesktop.portal.Desktop 234" if calls.count("activate") == 2
+                    else "org.gnome.Mutter.ScreenCast 123")
+        if field == "activate":
+            return first_job if calls.count("activate") == 1 else "started"
+        if field == "start_helper":
+            return "ok" if helper_works else ""
+        if field == "target_wait_active":
+            return f"ActiveState={during}"
+        if field == "stop_helper":
+            return "ok"
+        if field == "target_wait_inactive":
+            return "ActiveState=inactive"
+        return ""
+
+    result = guest.desktop_activation_report("niri niri --session", query)
+    assert result["portal_activation"] == first_job
+    assert result["portal_unit_result"] == "success"  # not the first job's outcome
+    assert result["portal_retry"] == expected_retry
+    assert result["portal"] is (expected_retry == "started")
+    compares = requisite and first_job == "dependency" and initial_target == "inactive"
+    assert calls.count("start_helper") == calls.count("stop_helper") == int(compares)
+    if compares:
+        assert calls[-2:] == ["stop_helper", "target_wait_inactive"]
+        assert result["graphical_after_cleanup"] == "inactive"
+
+
+def test_portal_dependency_classification_is_exact_and_bounded():
+    assert guest.portal_job_outcome(1, "A dependency job for xdg-desktop-portal.service failed.") == "dependency"
+    assert guest.portal_job_outcome(1, "A dependency job for unrelated.service failed.") == "failed"
+    assert guest.portal_job_outcome(0, "") == "started"

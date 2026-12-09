@@ -147,16 +147,25 @@ for line in before_failure.splitlines():
             phase = label
 # Capability-only observation. Strictly reconstruct bounded public fields
 # before printing; missing capabilities cannot pass a live-control test.
-for payload in re.findall(r'(?:^|: )HAOS_DESKTOP_PREFLIGHT=(\{[^\r\n]{1,950}\})\r?$', before_failure, re.M):
+for payload in re.findall(r'(?:^|: )HAOS_DESKTOP_PREFLIGHT=(\{[^\r\n]{1,1400}\})\r?$', before_failure, re.M):
     try:
         observation = json.loads(payload)
     except ValueError:
         continue
     masks = {'portal', 'gnome_backend_active', 'mutter_capture', 'mutter_input',
-             'portal_monitor_capture', 'portal_keyboard', 'portal_pointer', 'portal_touch', 'portal_initial'}
+             'portal_monitor_capture', 'portal_keyboard', 'portal_pointer', 'portal_touch', 'portal_initial',
+             'portal_requires_graphical'}
     packages = {'niri', 'xdg-desktop-portal', 'xdg-desktop-portal-gnome', 'pipewire'}
+    states = ('active', 'inactive', 'failed', 'activating', 'deactivating', 'reloading', 'unknown')
+    outcomes = ('not-attempted', 'started', 'dependency', 'timeout', 'failed')
     activation_fields = {
-        'portal_activation': ('not-attempted', 'started', 'already-running', 'failed'),
+        'portal_retry': outcomes,
+        'graphical_before': states,
+        'graphical_during': states + ('not-checked',),
+        'graphical_after_cleanup': states + ('not-checked',),
+        'session_helper': ('not-attempted', 'started', 'failed'),
+        'session_helper_cleanup': ('not-attempted', 'stopped', 'failed'),
+        'portal_activation': outcomes,
         'portal_unit_before': ('active', 'inactive', 'failed', 'activating', 'deactivating', 'reloading', 'unknown'),
         'portal_unit_after': ('active', 'inactive', 'failed', 'activating', 'deactivating', 'reloading', 'unknown'),
         'portal_unit_result': ('success', 'exit-code', 'signal', 'timeout', 'resources', 'dependency',

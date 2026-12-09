@@ -131,6 +131,12 @@ Die Abfrage läuft ohne neue Freigabe und startet weder Aufnahme noch Eingaben.
 Ein laufender GNOME-Portalprozess beweist nicht, dass er für die konkrete
 Schnittstelle ausgewählt ist. Fehlende Fähigkeiten in einem nested
 Software-Gast müssen mit einer nativen Sitzung verglichen werden.
+Nur im markierten Wegwerf-Gast vergleicht der Test bei einem gemessenen
+Abhängigkeitsfehler und inaktivem `graphical-session.target` einen zweiten
+Portalstart, nachdem ein kurzlebiger Benutzerdienst das Ziel eingebunden hat.
+Er erfasst den Start-Job, den tatsächlichen D-Bus-Besitz und den Zustand nach
+Aufräumen separat. Er startet keine Freigabesitzung und ändert weder den
+Produktivstart noch den Desktop oder dessen Portal-Auswahl.
 
 Erst für einen echten Nachweis muss ein separat freigegebener Client in
 derselben Sitzung einen sich ändernden Bildschirmstream sehen und einen
