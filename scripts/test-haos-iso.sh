@@ -246,13 +246,48 @@ if failed:
 if lane == 'desktop':
     if 'HAOS_ACCEPTANCE_JSON=' in serial:
         raise SystemExit('Full acceptance receipt is not valid in the desktop diagnostic lane.')
+    candidates = re.findall(r'(?:^|: )HAOS_DESKTOP_PREREQUISITES=(\{[^\r\n]{1,700}\})\r?$', serial, re.M)
+    if len(candidates) != 1:
+        raise SystemExit('Missing or ambiguous desktop prerequisites receipt.')
+    try:
+        prerequisites = json.loads(candidates[0])
+    except ValueError:
+        raise SystemExit('Invalid desktop prerequisites JSON.') from None
+    commands = ('ok', 'nonzero', 'timeout', 'unavailable')
+    rules = {
+        'greetd': commands,
+        'session': ('none', 'cage', 'niri-native', 'niri-nested', 'ambiguous', 'unavailable'),
+        'runtime': ('ok', 'missing', 'unexpected', 'unavailable'),
+        'bus': ('ok', 'missing', 'unexpected', 'not-checked'),
+        'manager': commands + ('not-checked',),
+        'socket': ('none', 'one', 'multiple', 'not-checked'),
+        'ipc': commands + ('not-checked',),
+        'output': ('active', 'inactive', 'invalid', 'not-checked'),
+    }
+    if (not isinstance(prerequisites, dict) or set(prerequisites) != {'schema', 'last', 'ever', 'wrapper'}
+            or type(prerequisites['schema']) is not int or prerequisites['schema'] != 1
+            or not isinstance(prerequisites['last'], dict) or set(prerequisites['last']) != set(rules)
+            or any(prerequisites['last'][k] not in allowed for k, allowed in rules.items())
+            or not isinstance(prerequisites['ever'], dict)
+            or set(prerequisites['ever']) != {'session', 'socket', 'active_output'}
+            or any(type(value) is not bool for value in prerequisites['ever'].values())
+            or not isinstance(prerequisites['wrapper'], dict)
+            or set(prerequisites['wrapper']) != {'render_node', 'wrapper'}
+            or type(prerequisites['wrapper']['render_node']) is not bool
+            or prerequisites['wrapper']['wrapper'] not in (
+                'unobserved', 'cage-requested', 'nested-requested', 'config-render-failed', 'niri-requested')):
+        raise SystemExit('Unrecognized desktop prerequisites receipt.')
+    print('HAOS desktop prerequisites: ' + json.dumps(prerequisites, sort_keys=True), flush=True)
     diagnostics = re.findall(r'(?:^|: )HAOS_DESKTOP_DIAGNOSTIC=(preflight-recorded|prerequisites-missing)\r?$', serial, re.M)
     if stage != 1 or len(diagnostics) != 1:
         raise SystemExit('Missing or ambiguous installed desktop diagnostic receipt.')
     print('HAOS installed desktop diagnostic: ' + diagnostics[0], flush=True)
-    if diagnostics[0] != 'preflight-recorded' or desktop_report is None:
+    ready = prerequisites['last']
+    if (diagnostics[0] != 'preflight-recorded' or desktop_report is None
+            or ready['session'] not in ('niri-native', 'niri-nested') or ready['manager'] != 'ok'
+            or ready['socket'] != 'one' or ready['ipc'] != 'ok' or ready['output'] != 'active'):
         raise SystemExit('The installed desktop diagnostic did not measure the portal.')
-    receipt = {'lane': 'desktop', 'stage': 1, 'preflight': desktop_report}
+    receipt = {'lane': 'desktop', 'stage': 1, 'preflight': desktop_report, 'prerequisites': prerequisites}
     (output / 'desktop-diagnostic.json').write_text(json.dumps(receipt, indent=2) + '\n')
     raise SystemExit(0)
 reports = re.findall(r'HAOS_ACCEPTANCE_JSON=(\{[^\r\n]+\})', serial)

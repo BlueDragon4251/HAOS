@@ -740,9 +740,13 @@ def test_desktop_requires_unambiguous_user_owned_socket(monkeypatch, tmp_path):
         return actual
     seen = []
     def execute(args, **kwargs):
+        if args[0] == "/usr/bin/ps":
+            return subprocess.CompletedProcess(args, 0, "niri /usr/bin/niri --session")
+        if args[0] == "/usr/bin/systemctl":
+            return subprocess.CompletedProcess(args, 0, "")
         seen.append(args[-1])
         assert args[:4] == ["/usr/sbin/runuser", "-u", "hermes", "--"]
-        assert kwargs["env"]["NIRI_SOCKET"] == str(one)
+        assert kwargs["env"].get("NIRI_SOCKET") == (str(one) if args[-1] == "outputs" else None)
         return subprocess.CompletedProcess(args, 0, '{"out":{"current_mode":0,"modes":[{}]}}')
     monkeypatch.setattr(Path, "lstat", lstat)
     monkeypatch.setattr(guest.subprocess, "run", execute)
@@ -750,4 +754,43 @@ def test_desktop_requires_unambiguous_user_owned_socket(monkeypatch, tmp_path):
     assert seen == ["show-environment", "outputs"]
     two.touch()
     assert not guest.observer_desktop_ready(os.getuid(), tmp_path)
-    assert len(seen) == 2
+    assert seen == ["show-environment", "outputs", "show-environment"]
+
+
+@pytest.mark.parametrize("ps,expected", [
+    ("", "none"), ("cage cage", "cage"),
+    ("niri niri --session", "niri-native"),
+    ("cage cage\nniri niri --windowed", "niri-nested"),
+    ("niri niri --session\nniri niri --windowed", "ambiguous"),
+])
+def test_desktop_reports_actual_compositor_mode(ps, expected):
+    assert guest.observer_session_mode(ps) == expected
+
+
+def test_prerequisite_failure_keeps_safe_ever_seen_markers(monkeypatch, capsys):
+    import json
+    last = {"greetd": "ok", "session": "none", "runtime": "ok", "bus": "ok",
+            "manager": "ok", "socket": "none", "ipc": "not-checked", "output": "not-checked"}
+    previous = dict(last, session="niri-native", socket="one", ipc="timeout")
+    samples = iter([previous, last])
+    times = iter([0, 1, 90])
+    monkeypatch.setattr(guest, "require_disposable_guest", lambda: None)
+    monkeypatch.setattr(guest.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=1000))
+    monkeypatch.setattr(guest, "observer_desktop_sample", lambda *_: next(samples))
+    monkeypatch.setattr(guest, "emit_desktop_preflight", lambda: pytest.fail("desktop not ready"))
+    monkeypatch.setattr(guest.time, "monotonic", lambda: next(times))
+    monkeypatch.setattr(guest.time, "sleep", lambda _: None)
+    wrapper = {"render_node": True, "wrapper": "unobserved"}
+    monkeypatch.setattr(guest, "desktop_wrapper_observation", lambda _: wrapper)
+    assert guest.installed_desktop_diagnostic() == "prerequisites-missing"
+    assert json.loads(capsys.readouterr().out.split("=", 1)[1]) == {
+        "schema": 1, "last": last, "ever": {"session": True, "socket": True, "active_output": False},
+        "wrapper": wrapper}
+
+def test_wrapper_reports_latest_launch_without_raw_log():
+    older = "2026-12-09T08:13:59+00:00 starting niri (renderer=pixman)\n"
+    marker = "no hardware GL: nesting niri (windowed) inside cage\n"
+    newer = "2026-12-09T08:17:49+00:00 starting niri (renderer=gpu)\n"
+    assert guest.wrapper_route_marker(older + marker) == "nested-requested"
+    assert guest.wrapper_route_marker(older + marker + newer + "private-output") == "niri-requested"
+    assert guest.wrapper_route_marker("private-output") == "unobserved"

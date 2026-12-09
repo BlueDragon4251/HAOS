@@ -702,57 +702,147 @@ def emit_desktop_preflight():
     print("HAOS_DESKTOP_PREFLIGHT=" + json.dumps(report, separators=(",", ":")), flush=True)
 
 
-def niri_active_output(payload):
+def niri_output_status(payload):
     if not payload or len(payload) > 65536:
-        return False
+        return "invalid"
     try:
         outputs = json.loads(payload)
     except (ValueError, RecursionError):
-        return False
-    return isinstance(outputs, dict) and any(
-        isinstance(output, dict)
-        and type(output.get("current_mode")) is int
-        and isinstance(output.get("modes"), list)
-        and 0 <= output["current_mode"] < len(output["modes"])
-        for output in outputs.values()
-    )
+        return "invalid"
+    if not isinstance(outputs, dict):
+        return "invalid"
+    if any(isinstance(output, dict) and type(output.get("current_mode")) is int
+           and isinstance(output.get("modes"), list)
+           and 0 <= output["current_mode"] < len(output["modes"])
+           for output in outputs.values()):
+        return "active"
+    return "inactive"
 
 
-def observer_desktop_ready(uid, runtime):
-    """Check only the marked guest observer's bus and compositor, not Hermes."""
+def niri_active_output(payload):
+    return niri_output_status(payload) == "active"
+
+
+def observer_session_mode(processes):
+    lines = [line.split() for line in processes.splitlines()]
+    niri = [args for args in lines if args and args[0] == "niri"]
+    cage = any(args and args[0] == "cage" for args in lines)
+    if len(niri) > 1 or (niri and cage and "--session" in niri[0][1:]):
+        return "ambiguous"
+    if niri:
+        return "niri-native" if "--session" in niri[0][1:] else "niri-nested"
+    return "cage" if cage else "none"
+
+
+def desktop_command(argv, env=None):
+    try:
+        result = subprocess.run(argv, env=env, capture_output=True, timeout=3, check=True, text=True)
+    except subprocess.TimeoutExpired:
+        return "timeout", ""
+    except subprocess.CalledProcessError:
+        return "nonzero", ""
+    except (OSError, UnicodeError):
+        return "unavailable", ""
+    return "ok", result.stdout
+
+
+def observer_desktop_sample(uid, runtime):
+    """Fixed statuses only. No raw session environment, output names or logs."""
+    user = ["/usr/sbin/runuser", "-u", "hermes", "--"]
+    env = {"PATH": "/usr/sbin:/usr/bin", "LANG": "C", "XDG_RUNTIME_DIR": str(runtime),
+           "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus"}
+    greetd_status, _ = desktop_command(["/usr/bin/systemctl", "is-active", "--quiet", "greetd.service"])
+    ps_status, ps = desktop_command(["/usr/bin/ps", "-ww", "-u", str(uid), "-o", "comm=,args="])
+    report = {"greetd": greetd_status,
+              "session": observer_session_mode(ps) if ps_status == "ok" else "unavailable",
+              "runtime": "missing", "bus": "not-checked", "manager": "not-checked",
+              "socket": "not-checked", "ipc": "not-checked", "output": "not-checked"}
     try:
         info = runtime.lstat()
         if info.st_uid != uid or not stat.S_ISDIR(info.st_mode):
-            return False
-        bus = (runtime / "bus").lstat()
-        if bus.st_uid != uid or not stat.S_ISSOCK(bus.st_mode):
-            return False
+            report["runtime"] = "unexpected"
+            return report
+        report["runtime"] = "ok"
+        try:
+            bus = (runtime / "bus").lstat()
+            report["bus"] = "ok" if bus.st_uid == uid and stat.S_ISSOCK(bus.st_mode) else "unexpected"
+        except FileNotFoundError:
+            report["bus"] = "missing"
         sockets = [path for path in runtime.glob("niri.*.sock")
                    if (info := path.lstat()).st_uid == uid and stat.S_ISSOCK(info.st_mode)]
-        if len(sockets) != 1:
-            return False
-        env = {"PATH": "/usr/sbin:/usr/bin", "LANG": "C", "XDG_RUNTIME_DIR": str(runtime),
-               "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus", "NIRI_SOCKET": str(sockets[0])}
-        user = ["/usr/sbin/runuser", "-u", "hermes", "--"]
-        for argv in (["/usr/bin/systemctl", "--user", "show-environment"],
-                     ["/usr/bin/niri", "msg", "--json", "outputs"]):
-            result = subprocess.run(user + argv, env=env, capture_output=True, timeout=3,
-                                    check=True, text=True)
-        return niri_active_output(result.stdout)
-    except (OSError, UnicodeError, subprocess.SubprocessError):
-        return False
+        report["socket"] = ("none" if not sockets else "one" if len(sockets) == 1 else "multiple")
+    except FileNotFoundError:
+        return report
+    except OSError:
+        report["runtime"] = "unavailable"
+        return report
+
+    if report["bus"] == "ok":
+        report["manager"], _ = desktop_command(user + ["/usr/bin/systemctl", "--user", "show-environment"], env)
+    if report["socket"] == "one" and report["session"] != "ambiguous":
+        env["NIRI_SOCKET"] = str(sockets[0])
+        report["ipc"], payload = desktop_command(user + ["/usr/bin/niri", "msg", "--json", "outputs"], env)
+        if report["ipc"] == "ok":
+            report["output"] = niri_output_status(payload)
+    return report
+
+
+def desktop_sample_ready(report):
+    return (report["session"] in {"niri-native", "niri-nested"}
+            and report["manager"] == "ok" and report["output"] == "active")
+
+
+def observer_desktop_ready(uid, runtime):
+    return desktop_sample_ready(observer_desktop_sample(uid, runtime))
+
+
+def wrapper_route_marker(payload):
+    # The log appends across launches. Never attribute old route markers to
+    # the last invocation; never return the log, its path or its timestamps.
+    lines = payload.splitlines()
+    starts = [i for i, line in enumerate(lines) if re.fullmatch(
+        r"[0-9T:+.Z-]+ starting (?:niri|cage) \(renderer=(?:pixman|gpu)\)", line)]
+    if not starts:
+        return "unobserved"
+    current = lines[starts[-1]:]
+    if " starting cage " in current[0]:
+        return "cage-requested"
+    if "no hardware GL: nesting niri (windowed) inside cage" in current[1:]:
+        return "nested-requested"
+    if any(line.startswith("could not render ") and line.endswith(" (herald-os keymap apply)")
+           for line in current[1:]):
+        return "config-render-failed"
+    return "niri-requested"
+
+
+def desktop_wrapper_observation(account):
+    status, payload = desktop_command(["/usr/sbin/runuser", "-u", "hermes", "--", "/usr/bin/timeout",
+                                       "2", "/usr/bin/tail", "-c", "8192", "--",
+                                       str(Path(account.pw_dir) / ".local/state/herald-os/compositor.log")])
+    return {"render_node": any(Path("/dev/dri").glob("renderD*")),
+            "wrapper": wrapper_route_marker(payload) if status == "ok" else "unobserved"}
 
 
 def installed_desktop_diagnostic():
     require_disposable_guest()
-    uid = pwd.getpwnam("hermes").pw_uid
+    account = pwd.getpwnam("hermes")
+    uid = account.pw_uid
     deadline = time.monotonic() + 90
-    while time.monotonic() < deadline:
-        if observer_desktop_ready(uid, Path(f"/run/user/{uid}")):
-            emit_desktop_preflight()
-            return "preflight-recorded"
+    ever = {"session": False, "socket": False, "active_output": False}
+    while True:
+        last = observer_desktop_sample(uid, Path(f"/run/user/{uid}"))
+        ever["session"] |= last["session"] in {"cage", "niri-native", "niri-nested", "ambiguous"}
+        ever["socket"] |= last["socket"] in {"one", "multiple"}
+        ever["active_output"] |= last["output"] == "active"
+        ready = desktop_sample_ready(last)
+        if ready or time.monotonic() >= deadline:
+            report = {"schema": 1, "last": last, "ever": ever, "wrapper": desktop_wrapper_observation(account)}
+            print("HAOS_DESKTOP_PREREQUISITES=" + json.dumps(report, separators=(",", ":")), flush=True)
+            if ready:
+                emit_desktop_preflight()
+                return "preflight-recorded"
+            return "prerequisites-missing"
         time.sleep(1)
-    return "prerequisites-missing"
 
 
 def main(*, desktop_diagnostic=False):
