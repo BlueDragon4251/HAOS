@@ -222,10 +222,10 @@ jobs:
             sudo setfacl -m "u:$(id -un):rw" /dev/kvm || echo 'KVM ACL unavailable; the harness will probe TCG'
           fi
           df -h /
-      - name: Measure installed desktop capability without requiring Hermes HTTP
+      - name: Measure installed software-mode desktop capability without requiring Hermes HTTP
         if: github.event_name == 'push' && github.ref == 'refs/heads/agent/haos-foundation'
         env:
-          HAOS_TEST_LANE: desktop
+          HAOS_TEST_LANE: desktop-nested
         run: |
           set -euo pipefail
           bash scripts/test-haos-iso.sh evidence/haos-x86_64-development.iso desktop-evidence

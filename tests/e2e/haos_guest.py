@@ -823,7 +823,27 @@ def desktop_wrapper_observation(account):
             "wrapper": wrapper_route_marker(payload) if status == "ok" else "unobserved"}
 
 
-def installed_desktop_diagnostic():
+def nested_fixture_config(config):
+    original = 'command = "herald-os-compositor"'
+    forced = 'command = "env WLR_RENDERER=pixman HERALD_OS_NIRI_NESTED=1 herald-os-compositor"'
+    lines = config.splitlines(keepends=True)
+    matches = [i for i, line in enumerate(lines) if line.rstrip("\n") == original]
+    if len(matches) != 1:
+        raise RuntimeError("unexpected installed greetd command")
+    lines[matches[0]] = forced + ("\n" if lines[matches[0]].endswith("\n") else "")
+    return "".join(lines)
+
+
+def force_nested_compositor_for_fixture():
+    require_disposable_guest()
+    config = Path("/etc/greetd/config.toml")
+    info = config.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise PermissionError("unexpected installed greetd config metadata")
+    config.write_text(nested_fixture_config(config.read_text()))
+
+
+def installed_desktop_diagnostic(*, require_nested=False):
     require_disposable_guest()
     account = pwd.getpwnam("hermes")
     uid = account.pw_uid
@@ -834,7 +854,7 @@ def installed_desktop_diagnostic():
         ever["session"] |= last["session"] in {"cage", "niri-native", "niri-nested", "ambiguous"}
         ever["socket"] |= last["socket"] in {"one", "multiple"}
         ever["active_output"] |= last["output"] == "active"
-        ready = desktop_sample_ready(last)
+        ready = desktop_sample_ready(last) and (not require_nested or last["session"] == "niri-nested")
         if ready or time.monotonic() >= deadline:
             report = {"schema": 1, "last": last, "ever": ever, "wrapper": desktop_wrapper_observation(account)}
             print("HAOS_DESKTOP_PREREQUISITES=" + json.dumps(report, separators=(",", ":")), flush=True)
@@ -845,7 +865,7 @@ def installed_desktop_diagnostic():
         time.sleep(1)
 
 
-def main(*, desktop_diagnostic=False):
+def main(*, desktop_diagnostic=False, force_nested=False):
     require_disposable_guest()
     progress("device-identity")
     devices = json.loads(subprocess.check_output(["lsblk", "-J", "-o", "PATH,UUID,SERIAL"], text=True))["blockdevices"]
@@ -862,9 +882,14 @@ def main(*, desktop_diagnostic=False):
         progress("firstboot-gate")
         assert_installed_setup_gate("setup")
         assert not active("greetd.service"), "greetd opened before owner enrollment"
+    if force_nested:
+        if not desktop_diagnostic or stamp.exists():
+            raise RuntimeError("nested compositor is limited to the first desktop diagnostic boot")
+        force_nested_compositor_for_fixture()
     installed_owner_proof = verify_installed_owner_setup(first_boot=not stamp.exists())
     if desktop_diagnostic:
-        outcome = installed_desktop_diagnostic()
+        outcome = (installed_desktop_diagnostic(require_nested=True) if force_nested
+                   else installed_desktop_diagnostic())
         print(f"HAOS_DESKTOP_DIAGNOSTIC={outcome}", flush=True)
         run("systemctl", "poweroff")
         return
@@ -1234,8 +1259,10 @@ def theme_failure_report(output):
 
 if __name__ == "__main__":
     try:
-        assert sys.argv[1:] in ([], ["--desktop-diagnostic"])
-        main(desktop_diagnostic=sys.argv[1:] == ["--desktop-diagnostic"])
+        flags = sys.argv[1:]
+        if flags not in ([], ["--desktop-diagnostic"], ["--desktop-diagnostic", "--force-nested"]):
+            raise ValueError("unrecognized disposable guest test mode")
+        main(desktop_diagnostic=bool(flags), force_nested="--force-nested" in flags)
     except BaseException:
         import traceback
         traceback.print_exc()

@@ -6,7 +6,7 @@ HAOS_TEST_ISO="$(realpath "${1:?usage: test-haos-iso.sh <development.iso> <evide
 HAOS_TEST_EVIDENCE="$(realpath -m "${2:?an evidence directory is required}")"
 HAOS_TEST_GUEST_PROBE="$(realpath "${3:-$HAOS_TEST_REPO/tests/e2e/haos_guest.py}")"
 HAOS_TEST_LANE="${HAOS_TEST_LANE:-full}"
-case "$HAOS_TEST_LANE" in full|desktop) ;; *) echo "Invalid VM test lane" >&2; exit 1 ;; esac
+case "$HAOS_TEST_LANE" in full|desktop|desktop-nested) ;; *) echo "Invalid VM test lane" >&2; exit 1 ;; esac
 [[ -f "$HAOS_TEST_ISO" && ! -b "$HAOS_TEST_ISO" ]] || { echo "ISO must be a regular file" >&2; exit 1; }
 [[ -f "$HAOS_TEST_GUEST_PROBE" && ! -b "$HAOS_TEST_GUEST_PROBE" ]] || { echo "Guest probe must be a regular file" >&2; exit 1; }
 mkdir -p "$HAOS_TEST_EVIDENCE"
@@ -71,9 +71,11 @@ mkdir -p /etc/systemd/system/multi-user.target.wants
 ln -s /etc/systemd/system/haos-acceptance.service /etc/systemd/system/multi-user.target.wants/haos-acceptance.service
 %end
 KS
-if [[ "$HAOS_TEST_LANE" == desktop ]]; then
-  sed -i '/^ExecStart=\/usr\/bin\/python3 \/var\/lib\/haos-acceptance\/haos_guest\.py$/s/$/ --desktop-diagnostic/' ks.cfg
-  grep -Fxq 'ExecStart=/usr/bin/python3 /var/lib/haos-acceptance/haos_guest.py --desktop-diagnostic' ks.cfg
+if [[ "$HAOS_TEST_LANE" != full ]]; then
+  guest_args=" --desktop-diagnostic"
+  if [[ "$HAOS_TEST_LANE" == desktop-nested ]]; then guest_args+=" --force-nested"; fi
+  sed -i '/^ExecStart=\/usr\/bin\/python3 \/var\/lib\/haos-acceptance\/haos_guest\.py$/s/$/'"$guest_args"'/' ks.cfg
+  grep -Fxq "ExecStart=/usr/bin/python3 /var/lib/haos-acceptance/haos_guest.py$guest_args" ks.cfg
 fi
 cp ks.cfg "$HAOS_TEST_EVIDENCE/kickstart.cfg"
 cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
@@ -108,7 +110,7 @@ mkfs.ext4 -F -U 42514251-0000-4000-8000-000000000001 data-a.raw >/dev/null
 mkfs.ext4 -F -U 42514251-0000-4000-8000-000000000002 data-b.raw >/dev/null
 mkfs.ext4 -F -U 42514251-0000-4000-8000-000000000003 data-c.raw >/dev/null
 HAOS_TEST_STAGES=(1 2)
-if [[ "$HAOS_TEST_LANE" == desktop ]]; then HAOS_TEST_STAGES=(1); fi
+if [[ "$HAOS_TEST_LANE" != full ]]; then HAOS_TEST_STAGES=(1); fi
 for stage in "${HAOS_TEST_STAGES[@]}"; do
   # The removable fixture exists on boot 1 and is physically absent from boot
   # 2's VM topology. Never detach a live host device or discard its backing file.
@@ -243,7 +245,7 @@ if failed:
             lifespan, t30, t90, t150 = startup[-1]
             suffix += f'; lifespan={lifespan} samples-30/90/150={t30}/{t90}/{t150}'
     raise SystemExit(f'guest assertions failed on boot {stage}; last phase: {phase}{suffix}')
-if lane == 'desktop':
+if lane in ('desktop', 'desktop-nested'):
     if 'HAOS_ACCEPTANCE_JSON=' in serial:
         raise SystemExit('Full acceptance receipt is not valid in the desktop diagnostic lane.')
     candidates = re.findall(r'(?:^|: )HAOS_DESKTOP_PREREQUISITES=(\{[^\r\n]{1,700}\})\r?$', serial, re.M)
@@ -285,9 +287,10 @@ if lane == 'desktop':
     ready = prerequisites['last']
     if (diagnostics[0] != 'preflight-recorded' or desktop_report is None
             or ready['session'] not in ('niri-native', 'niri-nested') or ready['manager'] != 'ok'
-            or ready['socket'] != 'one' or ready['ipc'] != 'ok' or ready['output'] != 'active'):
+            or ready['socket'] != 'one' or ready['ipc'] != 'ok' or ready['output'] != 'active'
+            or (lane == 'desktop-nested' and ready['session'] != 'niri-nested')):
         raise SystemExit('The installed desktop diagnostic did not measure the portal.')
-    receipt = {'lane': 'desktop', 'stage': 1, 'preflight': desktop_report, 'prerequisites': prerequisites}
+    receipt = {'lane': lane, 'stage': 1, 'preflight': desktop_report, 'prerequisites': prerequisites}
     (output / 'desktop-diagnostic.json').write_text(json.dumps(receipt, indent=2) + '\n')
     raise SystemExit(0)
 reports = re.findall(r'HAOS_ACCEPTANCE_JSON=(\{[^\r\n]+\})', serial)

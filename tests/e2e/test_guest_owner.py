@@ -794,3 +794,22 @@ def test_wrapper_reports_latest_launch_without_raw_log():
     assert guest.wrapper_route_marker(older + marker) == "nested-requested"
     assert guest.wrapper_route_marker(older + marker + newer + "private-output") == "niri-requested"
     assert guest.wrapper_route_marker("private-output") == "unobserved"
+
+
+def test_fixture_nesting_changes_only_expected_greetd_command():
+    before = '[default_session]\ncommand = "herald-os-compositor"\nuser = "hermes"\n'
+    after = guest.nested_fixture_config(before)
+    assert after == ('[default_session]\n'
+                     'command = "env WLR_RENDERER=pixman HERALD_OS_NIRI_NESTED=1 herald-os-compositor"\n'
+                     'user = "hermes"\n')
+    for invalid in (before + before, after, before.replace("herald-os-compositor", "other")):
+        with pytest.raises(RuntimeError, match="unexpected installed greetd command"):
+            guest.nested_fixture_config(invalid)
+
+
+def test_fixture_nesting_refuses_unmarked_guest(monkeypatch):
+    def deny():
+        raise PermissionError("not a fixture")
+    monkeypatch.setattr(guest, "require_disposable_guest", deny)
+    with pytest.raises(PermissionError, match="not a fixture"):
+        guest.force_nested_compositor_for_fixture()
