@@ -813,3 +813,23 @@ def test_fixture_nesting_refuses_unmarked_guest(monkeypatch):
     monkeypatch.setattr(guest, "require_disposable_guest", deny)
     with pytest.raises(PermissionError, match="not a fixture"):
         guest.force_nested_compositor_for_fixture()
+
+
+def test_input_probe_uses_direct_wayland_after_only_the_auxiliary_ipc_timeout(monkeypatch, capsys):
+    sample = dict(greetd="ok", session="niri-nested", runtime="ok", bus="ok",
+                  manager="ok", socket="one", ipc="timeout", output="not-checked")
+    assert guest.desktop_input_probe_eligible(sample)
+    assert not guest.desktop_sample_ready(sample)
+    for invalid in (dict(session="niri-native"), dict(socket="multiple"), dict(bus="missing"),
+                    dict(manager="timeout"), dict(ipc="nonzero"), dict(ipc="ok", output="inactive")):
+        assert not guest.desktop_input_probe_eligible(dict(sample, **invalid))
+    called = []
+    monkeypatch.setattr(guest, "require_disposable_guest", lambda: None)
+    monkeypatch.setattr(guest.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=1000))
+    monkeypatch.setattr(guest, "observer_desktop_sample", lambda *_: sample)
+    monkeypatch.setattr(guest, "desktop_wrapper_observation", lambda *_: dict(render_node=True, wrapper="nested-requested"))
+    monkeypatch.setattr(guest, "emit_installed_input_fixture", lambda: called.append("registry"))
+    monkeypatch.setattr(guest, "emit_desktop_preflight", lambda: pytest.fail("portal lane must not run"))
+    assert guest.installed_desktop_diagnostic(require_nested=True, input_fixture=True) == "input-observed"
+    assert called == ["registry"]
+    assert '"ipc":"timeout"' in capsys.readouterr().out

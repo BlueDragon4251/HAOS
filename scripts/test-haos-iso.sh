@@ -291,10 +291,13 @@ if lane in ('desktop', 'desktop-nested', 'desktop-input'):
     print('HAOS installed desktop diagnostic: ' + diagnostics[0], flush=True)
     ready = prerequisites['last']
     if lane == 'desktop-input':
-        if (diagnostics[0] != 'input-observed' or ready['session'] != 'niri-nested'
-                or ready['manager'] != 'ok' or ready['socket'] != 'one'
-                or ready['ipc'] != 'ok' or ready['output'] != 'active'):
-            raise SystemExit('The installed client fixture did not reach a usable nested desktop.')
+        identity_ready = (ready['greetd'] == 'ok' and ready['session'] == 'niri-nested'
+                          and ready['runtime'] == 'ok' and ready['bus'] == 'ok'
+                          and ready['manager'] == 'ok' and ready['socket'] == 'one')
+        direct_probe_allowed = ((ready['ipc'], ready['output']) in (
+            ('ok', 'active'), ('timeout', 'not-checked')))
+        if diagnostics[0] != 'input-observed' or not identity_ready or not direct_probe_allowed:
+            raise SystemExit('The installed client fixture did not reach an unambiguous nested desktop.')
         samples = re.findall(r'(?:^|: )HAOS_INPUT_FIXTURE=(\{[^\r\n]{1,450}\})\r?$', serial, re.M)
         if len(samples) != 1:
             raise SystemExit('Missing or ambiguous installed client receipt.')

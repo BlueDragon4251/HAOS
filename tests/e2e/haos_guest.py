@@ -859,6 +859,15 @@ def emit_installed_input_fixture():
     print(line[0].rstrip("\n"), flush=True)
 
 
+def desktop_input_probe_eligible(report):
+    """Stable guest identity first; the Wayland round trip is the capability check."""
+    return (report["greetd"] == "ok" and report["session"] == "niri-nested"
+            and report["runtime"] == "ok" and report["bus"] == "ok"
+            and report["manager"] == "ok" and report["socket"] == "one"
+            and ((report["ipc"] == "ok" and report["output"] == "active")
+                 or (report["ipc"] == "timeout" and report["output"] == "not-checked")))
+
+
 def installed_desktop_diagnostic(*, require_nested=False, input_fixture=False):
     require_disposable_guest()
     account = pwd.getpwnam("hermes")
@@ -870,7 +879,13 @@ def installed_desktop_diagnostic(*, require_nested=False, input_fixture=False):
         ever["session"] |= last["session"] in {"cage", "niri-native", "niri-nested", "ambiguous"}
         ever["socket"] |= last["socket"] in {"one", "multiple"}
         ever["active_output"] |= last["output"] == "active"
-        ready = desktop_sample_ready(last) and (not require_nested or last["session"] == "niri-nested")
+        if input_fixture:
+            # The auxiliary niri CLI can time out even when the owner-matched
+            # Wayland socket can answer. A timeout does not certify anything:
+            # only the direct registry, fullscreen target and RFB proof can pass.
+            ready = desktop_input_probe_eligible(last)
+        else:
+            ready = desktop_sample_ready(last) and (not require_nested or last["session"] == "niri-nested")
         if ready or time.monotonic() >= deadline:
             report = {"schema": 1, "last": last, "ever": ever, "wrapper": desktop_wrapper_observation(account)}
             print("HAOS_DESKTOP_PREREQUISITES=" + json.dumps(report, separators=(",", ":")), flush=True)
