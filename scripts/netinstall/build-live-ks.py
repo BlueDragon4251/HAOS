@@ -1,11 +1,37 @@
 #!/usr/bin/env python3
 """Inject first-boot scripts into a standalone Fedora Live kickstart."""
 from pathlib import Path
+import argparse
 import base64
-import sys
+import hashlib
 
 root=Path(__file__).resolve().parents[2]
-out=Path(sys.argv[1])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("output", type=Path)
+parser.add_argument("--b43-firmware-dir", type=Path)
+args = parser.parse_args()
+out = args.output
+# Unmodified b43 firmware, from RPM Fusion b43-firmware 6.30.163.46-17.fc44.
+# These are the three files for BCM43228 / N-PHY rev 16 / core rev 30.
+b43_digests = {
+    "n16bsinitvals30.fw": "118d9ef1e014619f52d7c522981d1102e98c3a53f8332a318cbbc38e9fdaeb98",
+    "n16initvals30.fw": "f2c39b3374698682ee51f3ab76f68cf77f0c4b91633cb3bad8e7c33d8e78ac75",
+    "ucode30_mimo.fw": "9f291f06858d42b5e3ac64cbcfe587853417694536a321831f63b589d14ff78f",
+}
+firmware_post = ""
+if args.b43_firmware_dir is not None:
+    firmware_post = "%post --erroronfail --log=/root/haos-b43-post.log\nset -eu\n"
+    target = "/usr/lib/firmware/b43"
+    firmware_post += f"install -d -m 0755 {target}\n"
+    for filename, digest in b43_digests.items():
+        data = (args.b43_firmware_dir / filename).read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            parser.error(f"unexpected SHA256 for {filename}")
+        encoded = base64.b64encode(data).decode("ascii")
+        firmware_post += f"printf '%s' '{encoded}' | base64 -d > {target}/{filename}\n"
+        firmware_post += f"chmod 0644 {target}/{filename}\n"
+        firmware_post += f"echo '{digest}  {target}/{filename}' | sha256sum -c -\n"
+    firmware_post += "find /usr/lib/modules -name 'b43.ko*' -print -quit | grep -q .\n%end\n"
 base="""# Standalone Fedora 44 live image installer composition (not target disk instructions)
 lang en_US.UTF-8
 keyboard --vckeymap=de --xlayouts=at
@@ -123,4 +149,4 @@ systemctl enable haos-installer-console.service
 """
 # Fedora kickstart base usually already includes %post blocks;
 # appended sections are independent supported Kickstart sections.
-out.write_text(base+"\n"+packages+post)
+out.write_text(base+"\n"+packages+post+firmware_post)
