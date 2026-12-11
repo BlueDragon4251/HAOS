@@ -26,7 +26,7 @@ def layout_for_screen(width, height):
 class Welcome(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Herald OS - Installer")
+        self.title("HAOS - Installer")
         self.configure(bg=BG, cursor="arrow")
         # Xorg without a window manager may ignore _NET_WM_STATE_FULLSCREEN.
         # Always set the real screen size explicitly; never use 1200x740.
@@ -98,9 +98,9 @@ class Welcome(tk.Tk):
         main.pack(fill="both", expand=True)
         header = tk.Frame(main, bg=BG)
         header.pack(fill="x")
-        self.label(header, "◈  HERALD OS", 13 if cfg["compact"] else 17, CYAN, True)
+        self.label(header, "◈  HAOS", 13 if cfg["compact"] else 17, CYAN, True)
         tk.Frame(main, height=2, bg=EDGE).pack(fill="x", pady=(cfg["gap"], cfg["gap"]))
-        self.label(main, "Welcome to Herald OS", cfg["heading"], FG, True)
+        self.label(main, "Welcome to HAOS", cfg["heading"], FG, True)
         self.label(main, "Network installer  ·  USB / iVentoy PXE", cfg["body"], MUTED)
         tk.Frame(main, height=cfg["gap"], bg=BG).pack()
         card = tk.Frame(main, bg=CARD, padx=15 if cfg["compact"] else 26,

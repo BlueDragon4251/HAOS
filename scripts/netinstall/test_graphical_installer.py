@@ -29,6 +29,43 @@ class GraphicalInstallerCoreTests(unittest.TestCase):
         self.assertIn("PXE", str(captured.exception))
         self.assertIn("Gateway", str(captured.exception))
 
+    def test_certificate_time_error_is_not_a_generic_connectivity_error(self):
+        for phrase in ("certificate is not yet valid", "certificate has expired"):
+            exc = core.InstallerError(f"curl schlug fehl (Code 60).\n{phrase}")
+            with mock.patch.object(core, "execute", side_effect=["192.0.2.1", exc]):
+                with self.assertRaisesRegex(core.CertificateTimeError, "Live-Uhr:"):
+                    core.check_network()
+
+    def test_wifi_certificate_time_error_does_not_change_routes(self):
+        defaults = [{"dev": "wlan0", "metric": 600, "gateway": "192.0.2.1"}]
+        failure = core.InstallerError("curl schlug fehl (Code 60). certificate is not yet valid")
+        with mock.patch.object(core, "_wifi_devices", return_value=["wlan0"]), \
+             mock.patch.object(core, "_routes", return_value=defaults), \
+             mock.patch.object(core, "_pxe_root_host", return_value=None), \
+             mock.patch.object(core, "execute", side_effect=failure) as cmd:
+            with self.assertRaises(core.CertificateTimeError):
+                core.prefer_wifi_internet()
+        self.assertEqual(cmd.call_count, 1)
+        self.assertIn("--interface", cmd.call_args.args[0])
+        self.assertNotIn("-k", cmd.call_args.args[0])
+
+    def test_untrusted_certificate_stays_a_generic_https_error(self):
+        exc = core.InstallerError("curl schlug fehl (Code 60). self-signed certificate")
+        with mock.patch.object(core, "execute", side_effect=["192.0.2.1", exc]):
+            with self.assertRaises(core.InstallerError) as captured:
+                core.check_network()
+        self.assertNotIsInstance(captured.exception, core.CertificateTimeError)
+
+    def test_setting_live_clock_requires_valid_explicit_utc_input(self):
+        with mock.patch.object(core, "execute") as cmd:
+            for value in ("2026-02-29 12:00", "--help", "2026-12-11 24:00"):
+                with self.assertRaises(core.InstallerError):
+                    core.set_live_clock_utc(value)
+            cmd.assert_not_called()
+            core.set_live_clock_utc("2026-12-11 20:35")
+            cmd.assert_called_once_with(
+                ["/usr/bin/date", "-u", "--set", "2026-12-11 20:35:00"], timeout=5)
+
     def test_invalid_tokens_rejected(self):
         for token in ("", "a b", "\n", "x"*8193):
             with self.assertRaises(core.InstallerError):

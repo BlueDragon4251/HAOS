@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Headless test of responsive geometry and always-available console path."""
 import ast
+import importlib.util
+import os
 from pathlib import Path
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 
@@ -93,6 +96,42 @@ class KioskLayoutTests(unittest.TestCase):
             self.assertIn(package, self.ks)
         self.assertIn('openbox --sm-disable', self.session)
         self.assertIn('/proc/bus/input/devices', self.session)
+
+
+@unittest.skipUnless(os.environ.get("DISPLAY"), "requires a test display")
+class WizardActionLayoutTests(unittest.TestCase):
+    def test_network_and_error_actions_fit_on_screen(self):
+        spec = importlib.util.spec_from_file_location("haos_dev_wizard", HERE / "haos-dev-wizard.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with mock.patch.object(mod.Wizard, "verify_network"), mock.patch.object(mod.core, "RegistrySession"):
+            wizard = mod.Wizard("dev")
+        self.addCleanup(wizard.destroy)
+        self.assertIn("HAOS", wizard.title())
+        check_wifi = "WLAN für Internet bevorzugen"
+        scenarios = [
+            (None, check_wifi),
+            (mod.core.InstallerError("GHCR Timeout"), check_wifi),
+            (mod.core.CertificateTimeError("GHCR: Zertifikat noch nicht gültig"),
+             "Datum und Uhrzeit einstellen"),
+        ]
+        for error, expected in scenarios:
+            with self.subTest(error=error):
+                if error is not None:
+                    wizard.error(error, wizard.page_network)
+                wizard.update()
+                actions = wizard.actions.winfo_children()
+                self.assertIn(expected, [btn.cget("text") for btn in actions])
+                self.assertTrue(wizard.content.winfo_ismapped())
+                for btn in actions:
+                    self.assertTrue(btn.winfo_ismapped())
+                    self.assertGreaterEqual(btn.winfo_width(), btn.winfo_reqwidth())
+                    self.assertGreaterEqual(btn.winfo_height(), btn.winfo_reqheight())
+                    self.assertLessEqual(btn.winfo_rootx() + btn.winfo_width(),
+                                         wizard.winfo_screenwidth())
+                    self.assertLessEqual(btn.winfo_rooty() + btn.winfo_height(),
+                                         wizard.winfo_screenheight())
 
 
 if __name__ == "__main__":

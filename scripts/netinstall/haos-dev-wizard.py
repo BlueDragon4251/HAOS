@@ -5,7 +5,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 import haos_install_core as core
 
 BG, CARD, EDGE = "#070D1C", "#101D33", "#28415D"
@@ -16,7 +16,7 @@ class Wizard(tk.Tk):
     def __init__(self, channel):
         super().__init__()
         self.channel = channel
-        self.title("Herald OS - Installation")
+        self.title("HAOS - Installation")
         self.configure(bg=BG)
         w, h = self.winfo_screenwidth(), self.winfo_screenheight()
         self.compact = w < 1000 or h < 650
@@ -46,17 +46,24 @@ class Wizard(tk.Tk):
     def setup(self):
         self.header = tk.Frame(self, bg=BG, padx=20 if self.compact else 60, pady=12)
         self.header.pack(fill="x")
-        self.label(self.header, "◈  HERALD OS    /    INSTALLATION",
+        self.label(self.header, "◈  HAOS    /    INSTALLATION",
                    12 if self.compact else 18, CYAN, True)
         self.content = tk.Frame(self, bg=BG, padx=20 if self.compact else 60)
+        padding = 20 if self.compact else 60
+        self.footer = tk.Frame(self, bg=BG, padx=padding, pady=8)
+        # Reserve space for actions before packing the page body.
+        self.footer.pack(side="bottom", fill="x")
         self.content.pack(fill="both", expand=True)
-        self.footer = tk.Frame(self, bg=BG, padx=20 if self.compact else 60, pady=12)
-        self.footer.pack(fill="x")
+        self.action_columns = 2 if self.winfo_screenwidth() < 1120 else 3
+        self.action_wrap = (self.winfo_screenwidth() - 2 * padding) // self.action_columns - 48
         self.status = tk.StringVar(value="Bereit")
         tk.Label(self.footer, textvariable=self.status, font=("DejaVu Sans", 10),
-                 fg=MUTED, bg=BG, anchor="w").pack(side="left")
+                 fg=MUTED, bg=BG, anchor="w", justify="left",
+                 wraplength=self.winfo_screenwidth() - 2 * padding).pack(fill="x")
         self.actions = tk.Frame(self.footer, bg=BG)
-        self.actions.pack(side="right")
+        self.actions.pack(fill="x", pady=(4, 0))
+        for column in range(self.action_columns):
+            self.actions.columnconfigure(column, weight=1, uniform="action")
 
     def label(self, container, text, size=12, color=FG, bold=False):
         obj = tk.Label(container, text=text, font=("DejaVu Sans", size, "bold" if bold else "normal"),
@@ -68,8 +75,11 @@ class Wizard(tk.Tk):
         b = tk.Button(self.actions, text=text, command=fn, relief="flat",
                       bg=CYAN if accent else EDGE, fg=BG if accent else FG,
                       activebackground="#5798FF", font=("DejaVu Sans", 11, "bold"),
-                      padx=15, pady=8, takefocus=True, cursor="hand2")
-        b.pack(side="right", padx=4)
+                      padx=12, pady=8, takefocus=True, cursor="hand2",
+                      wraplength=self.action_wrap)
+        row, column = divmod(len(self.actions.winfo_children()) - 1, self.action_columns)
+        b.grid(row=row, column=column, sticky="nsew", padx=4, pady=3)
+        b.bind("<Return>", lambda event: (b.invoke(), "break")[1])
         return b
 
     def reset(self, title, description):
@@ -96,7 +106,7 @@ class Wizard(tk.Tk):
         self.label(self.content, "Die Prüfung testet DNS UND die echte TLS-Verbindung zu ghcr.io.", 12)
         self.button("Verbindung prüfen", self.verify_network, True)
         self.button("Netzwerkdetails anzeigen", self.show_network_details)
-        self.button("WLAN als Internetzugang prüfen", self.prefer_wifi_route)
+        self.button("WLAN für Internet bevorzugen", self.prefer_wifi_route, True)
         self.button("Netzwerk einrichten (F3)", self.open_network_settings)
         self.verify_network()
 
@@ -344,6 +354,23 @@ class Wizard(tk.Tk):
         self.label(self.content, "Private GHCR-Updates benötigen später eine eigene Read-only-Anmeldung.", 11, MUTED)
         self.button("Schließen", self.exit, True)
 
+    def adjust_live_clock(self):
+        value = simpledialog.askstring(
+            "Datum und Uhrzeit",
+            "Aktuelle Uhrzeit in UTC eingeben (JJJJ-MM-TT HH:MM).\n"
+            "Die Änderung betrifft die laufende Live-Sitzung.",
+            initialvalue=core.live_clock_utc(), parent=self,
+        )
+        if value is None:
+            return
+
+        try:
+            core.set_live_clock_utc(value)
+        except core.InstallerError as exc:
+            messagebox.showerror("Uhrzeit nicht geändert", str(exc), parent=self)
+            return
+        self.page_network()
+
     def error(self, exc, retry):
         detail = str(exc)[-1500:]
         self.reset("Aktion fehlgeschlagen", "Es wurde kein weiterer Installationsschritt automatisch gestartet.")
@@ -355,7 +382,10 @@ class Wizard(tk.Tk):
         elif retry:
             self.button("Erneut versuchen / zurück", retry, True)
         self.button("Netzwerk einrichten", self.open_network_settings)
-        if "GHCR" in detail or "443" in detail or "Gateway" in detail:
+        if isinstance(exc, core.CertificateTimeError):
+            self.button("Datum und Uhrzeit einstellen", self.adjust_live_clock, True)
+            self.button("Netzwerkdiagnose anzeigen", self.show_network_details)
+        elif "GHCR" in detail or "443" in detail or "Gateway" in detail:
             self.button("Netzwerkdiagnose anzeigen", self.show_network_details)
             self.button("WLAN für Internet bevorzugen", self.prefer_wifi_route, True)
         self.status.set("Fehler – du kannst zurück, erneut versuchen oder abbrechen.")

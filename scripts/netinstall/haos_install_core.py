@@ -30,6 +30,45 @@ class InstallerError(Exception):
     pass
 
 
+class CertificateTimeError(InstallerError):
+    """The certificate validity period does not match the live clock."""
+
+
+def live_clock_utc():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+
+def set_live_clock_utc(value):
+    """Set an explicitly entered time; never disable TLS or write the RTC."""
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}", value):
+        raise InstallerError("Uhrzeit als JJJJ-MM-TT HH:MM (UTC) eingeben.")
+    try:
+        when = datetime.datetime.strptime(value, "%Y-%m-%d %H:%M")
+    except ValueError as exc:
+        raise InstallerError("Ungültiges Datum oder ungültige Uhrzeit (UTC).") from exc
+    if not 2020 <= when.year <= 2099:
+        raise InstallerError("Das Jahr muss zwischen 2020 und 2099 liegen.")
+    return execute(["/usr/bin/date", "-u", "--set", when.isoformat(sep=" ")], timeout=5)
+
+
+def _check_certificate_time(exc):
+    detail = str(exc).casefold()
+    if "code 60" not in detail:
+        return
+    if "certificate is not yet valid" in detail:
+        reason = "Das Zertifikat ist laut Systemuhr noch nicht gültig."
+    elif "certificate has expired" in detail:
+        reason = "Das Zertifikat ist laut Systemuhr abgelaufen."
+    else:
+        return
+    raise CertificateTimeError(
+        f"GHCR HTTPS: {reason} Live-Uhr: {live_clock_utc()} UTC.\n"
+        "Vergleiche Datum und Uhrzeit mit einem anderen Gerät. Nur wenn sie falsch "
+        "sind, korrigiere sie und prüfe erneut. Die Zertifikatsprüfung bleibt aktiv.\n"
+        "Wenn du per iVentoy gestartet hast, lass das LAN-Kabel angeschlossen."
+    ) from exc
+
+
 def execute(args, *, timeout=35, input_data=None, cancel_event=None, output_limit=5000):
     """Run commands with a real deadline and optional user cancellation."""
     proc = None
@@ -154,6 +193,7 @@ def check_network():
             raise InstallerError(f"GHCR antwortet unerwartet mit HTTP {code}.")
         return "GHCR HTTPS erreichbar (HTTP " + code + ")"
     except InstallerError as exc:
+        _check_certificate_time(exc)
         raise InstallerError(
             f"GHCR über HTTPS (Port 443) nicht erreichbar.\n{exc}\n"
             "PXE-Boot über 192.168.50.1:16000 beweist nur die LAN-Verbindung. "
@@ -264,6 +304,7 @@ def prefer_wifi_internet():
                 failures.append(f"{iface}: HTTPS über WLAN lieferte {probe}.")
                 continue
         except (InstallerError, ValueError) as exc:
+            _check_certificate_time(exc)
             failures.append(f"{iface}: HTTPS nicht erreichbar ({exc}).")
             continue
         route_args = ["default", "via", gateway, "dev", iface, "metric", str(metric)]

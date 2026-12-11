@@ -38,7 +38,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ github.repository == 'BlueDragon4251/HAOS' && github.event_name == 'push' && github.event.head_commit.message == 'Publish the approved HAOS Netinstall ISO artifact once' && '9db0c3eea1d83009d175c2b3070b115373a7cb3e' || github.sha }}
       - name: Validate scripts
         run: |
           set -euo pipefail
@@ -206,32 +205,7 @@ jobs:
           path: |
             output/haos-dual-channel-x86_64.iso
             output/SHA256SUMS
-            output/haos-live.ks
             output/boot-report.txt
             output/dracut-modules.txt
             output/BUILD-IDENTITY.txt
           retention-days: 14
-      # One owner-approved public handoff; do not upload logs or a runtime image.
-      - name: Upload the approved Netinstall ISO and checksum
-        if: success() && github.repository == 'BlueDragon4251/HAOS' && github.event_name == 'push' && github.event.head_commit.message == 'Publish the approved HAOS Netinstall ISO artifact once'
-        uses: actions/upload-artifact@v4
-        with:
-          name: haos-netinstall-9db0c3eea1d8
-          path: |
-            output/haos-dual-channel-x86_64.iso
-            output/SHA256SUMS
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
-      # One owner-approved public upload for the Broadcom installer. No logs or runtime.
-      - name: Upload the approved Broadcom Netinstall ISO and checksum
-        if: success() && github.repository == 'BlueDragon4251/HAOS' && github.event_name == 'push' && github.event.head_commit.message == 'Build and share the HAOS Broadcom Netinstall ISO'
-        uses: actions/upload-artifact@v4
-        with:
-          name: haos-netinstall-bcm43228-${{ github.sha }}
-          path: |
-            output/haos-dual-channel-x86_64.iso
-            output/SHA256SUMS
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
