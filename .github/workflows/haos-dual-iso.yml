@@ -57,27 +57,6 @@ jobs:
           sudo losetup --find
           sudo mkdir -p /dev/mapper
           df -h /
-      - name: Fetch and verify pinned Broadcom b43 firmware
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends rpm2cpio cpio
-          package=b43-firmware-6.30.163.46-17.fc44.noarch.rpm
-          stage="$RUNNER_TEMP/haos-b43"
-          dest="$PWD/output/b43-source"
-          mkdir -p "$stage" "$dest"
-          # RPM Fusion marks this package redistributable without modification.
-          # Extract only the required data; do not install the package or add a repo.
-          curl -qfsSL --proto '=https' --connect-timeout 15 --max-time 60 --retry 2 \
-            "https://ftp2.uib.no/Linux/Distributions/rpmfusion/nonfree/fedora/tainted/44/x86_64/b/$package" \
-            -o "$stage/$package"
-          printf '%s  %s\n' '8bc2fa9f732b01c6bfe2db2e0d7d56a0c309a76335bf3a13b8bc1562aa739167' "$stage/$package" | sha256sum -c -
-          cd "$stage"
-          rpm2cpio "$package" | cpio -id --quiet --no-absolute-filenames \
-            './lib/firmware/b43/n16bsinitvals30.fw' './lib/firmware/b43/n16initvals30.fw' './lib/firmware/b43/ucode30_mimo.fw'
-          for fw in n16bsinitvals30.fw n16initvals30.fw ucode30_mimo.fw; do
-            install -m 0644 "lib/firmware/b43/$fw" "$dest/$fw"
-          done
       - name: Compose independent Fedora 44 live ISO
         run: |
           set -euo pipefail
@@ -86,7 +65,8 @@ jobs:
             -v "$PWD:/work:rw" -w /work registry.fedoraproject.org/fedora:44 \
             bash -euo pipefail -c '
               dnf install -y livecd-tools python3-kickstart xorriso qemu-img
-              python3 scripts/netinstall/build-live-ks.py output/haos-live.ks --b43-firmware-dir output/b43-source
+              # Do not redistribute locally supplied Broadcom b43 firmware in CI.
+              python3 scripts/netinstall/build-live-ks.py output/haos-live.ks
               python3 -c "from pykickstart.parser import KickstartParser; from pykickstart.version import makeVersion; KickstartParser(makeVersion(\"F44\")).readKickstart(\"output/haos-live.ks\")"
               python3 scripts/netinstall/fix_livecd_grub.py --verbose --config=output/haos-live.ks \
                 --fslabel=HAOS-DUAL-44 --releasever=44 --cache=/var/cache/haos-live

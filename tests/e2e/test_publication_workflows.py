@@ -55,3 +55,13 @@ def test_netinstall_registry_permissions_only_on_explicit_publication_job():
     assert flow["jobs"]["netinstall"]["needs"] == "verify"
     verify = "\n".join(step.get("run", "") for step in flow["jobs"]["verify"]["steps"])
     assert "test_private_netinstall.py" in verify and "test_dual_channel_install.py" in verify
+
+
+def test_public_netinstall_does_not_bundle_locally_supplied_broadcom_firmware():
+    steps = workflow("haos-dual-iso")["jobs"]["live-iso"]["steps"]
+    commands = "\n".join(step.get("run", "") for step in steps)
+    assert "--b43-firmware-dir" not in commands
+    assert "b43-firmware-" not in commands
+    for step in steps:
+        if step.get("uses", "").startswith("actions/upload-artifact@"):
+            assert "haos-live.ks" not in step["with"]["path"]
