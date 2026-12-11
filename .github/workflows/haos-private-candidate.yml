@@ -1,0 +1,94 @@
+name: HAOS private dev candidate delivery
+on:
+  push:
+    branches: ['agent/haos-foundation']
+    paths: ['.github/workflows/haos-private-candidate.yml']
+permissions:
+  contents: read
+concurrency: haos-private-dev-9db0c3eea1d8
+jobs:
+  publish-private-dev:
+    if: github.repository == 'BlueDragon4251/HAOS' && github.event.head_commit.message == 'Make the verified HAOS dev candidate available privately'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SOURCE_COMMIT: 9db0c3eea1d83009d175c2b3070b115373a7cb3e
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 9db0c3eea1d83009d175c2b3070b115373a7cb3e
+          persist-credentials: false
+      - name: Verify the exact candidate source
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - name: Free disk space on the disposable GitHub runner
+        run: |
+          set -euo pipefail
+          for path in /usr/share/dotnet /usr/local/lib/android /opt/ghc; do
+            if [[ -d "$path" ]]; then sudo rm -rf -- "$path"; fi
+          done
+          df -h /
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build the pinned HAOS shell
+        run: |
+          set -euo pipefail
+          npm run sync-upstream
+          npm ci
+          npm run dist:linux --workspace apps/desktop -- --x64
+          cp apps/desktop/release/herald-os-*-linux-x64.tar.gz herald-os-linux.tar.gz
+      - name: Build the Fedora 44 bootc runtime
+        run: |
+          set -euo pipefail
+          sudo podman build -f linux/image/Containerfile \
+            --build-arg SHELL_TARBALL=herald-os-linux.tar.gz -t localhost/haos:dev-candidate .
+          sudo podman run --rm localhost/haos:dev-candidate bash -euo pipefail -c '
+            rpm -q iwlwifi-mvm-firmware iwlwifi-mld-firmware iwlbluetooth-firmware alsa-sof-firmware
+            files="$(rpm -ql iwlwifi-mvm-firmware)"
+            grep -E "/iwlwifi-so-a0-gf-a0-89\\.ucode(\\.xz)?$" <<< "$files"
+            bootc container lint
+          '
+      - name: Prepare registry verification
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends skopeo
+          fi
+      - name: Push only the authenticated, versioned development candidate
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo=bluedragon4251/haos
+          image="ghcr.io/$repo"
+          tag="dev-${SOURCE_COMMIT:0:12}"
+          tmp=$(mktemp -d)
+          trap 'sudo rm -rf -- "$tmp"' EXIT
+          auth="$tmp/auth.json"
+          confirm_nonpublic() {
+            local status
+            status=$(curl -qSs --proto '=https' --connect-timeout 10 --max-time 25 \
+              -o "$tmp/anon.json" -w '%{http_code}' -G https://ghcr.io/token \
+              --data-urlencode service=ghcr.io --data-urlencode "scope=repository:$repo:pull")
+            [[ "$status" == 401 || "$status" == 403 ]] &&
+              jq -e '(.token // .access_token // "") == "" and (.errors | length > 0)' "$tmp/anon.json" >/dev/null
+          }
+          confirm_nonpublic || { echo "::error::GHCR did not confirm denial of anonymous access"; exit 1; }
+          printf '%s' "$GHCR_TOKEN" | sudo podman login --authfile "$auth" ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          sudo skopeo list-tags --authfile "$auth" "docker://$image" > "$tmp/tags.json"
+          jq -e --arg tag "$tag" '(.Tags | type == "array") and (.Tags | index($tag) == null)' "$tmp/tags.json" >/dev/null ||
+            { echo "::error::Candidate tag exists already or GHCR returned invalid tag metadata"; exit 1; }
+          sudo podman push --authfile "$auth" --digestfile "$tmp/digest" \
+            localhost/haos:dev-candidate "docker://$image:$tag"
+          digest=$(sudo cat "$tmp/digest")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          got=$(sudo skopeo inspect --authfile "$auth" --no-tags --format '{{.Digest}}' "docker://$image:$tag")
+          test "$got" = "$digest"
+          confirm_nonpublic || { echo "::error::Anonymous-access verification failed after upload"; exit 1; }
+          printf 'HAOS private dev verified: %s:%s %s\n' "$image" "$tag" "$digest"
+          printf 'Private HAOS candidate: `%s:%s` (`%s`)\n' "$image" "$tag" "$digest" >> "$GITHUB_STEP_SUMMARY"
